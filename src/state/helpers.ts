@@ -79,7 +79,7 @@ export function accessWords(a: Access): string {
 // pointing Google at a page it could only see empty.
 export function translateUrl(r: Recipe): string {
   const ingredientLines = r.ingredients.map((i) => (i.qb ? `q.b. ${i.n}` : `${i.q}${i.u ? ` ${i.u}` : ''} ${i.n}`.trim()));
-  const stepLines = r.steps.map((text, i) => `${i + 1}. ${text}`);
+  const stepLines = r.steps.map((st, i) => `${i + 1}. ${st.text}`);
   const text = [r.title, '', 'Ingredients:', ...ingredientLines, '', 'Method:', ...stepLines].join('\n');
   return `https://translate.google.com/?sl=en&tl=pt&text=${encodeURIComponent(text)}&op=translate`;
 }

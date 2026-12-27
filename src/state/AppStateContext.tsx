@@ -9,8 +9,9 @@ import { amendRecipe, loadVisibleRecipes, type VisibilityContext } from '../lib/
 import {
   amendSubmissionContent, contentFromFormFields, createSubmission, discardSubmission,
   publishSubmission as publishSubmissionOp, queryModerationQueue, queryMySubmissions,
-  rejectSubmission as rejectSubmissionOp, requestRevision, resubmitSubmission, stepsToFirestore,
+  rejectSubmission as rejectSubmissionOp, requestRevision, resubmitSubmission,
 } from '../lib/submissionsRepo';
+import { newStepId } from '../lib/recipeSteps';
 import { clearRating, loadMyRatings, rateRecipe } from '../lib/ratingsRepo';
 import { loadComments, postComment as postCommentOp, postReply as postReplyOp } from '../lib/commentsRepo';
 import {
@@ -20,7 +21,7 @@ import {
   closeAsk, createAsk, queryAllAsksForEditor, queryMyAsks, queryPublicAsks, replyToAsk, setAskPublished,
 } from '../lib/asksRepo';
 import { findUserByEmail, queryEditors, setMyCircleEmails, setUserRole } from '../lib/usersRepo';
-import type { AppState, Access, CurrentUser, PageKey, PendingSubmission, RejectedSubmission, Recipe, FormState, Role } from '../types';
+import type { AppState, Access, CurrentUser, PageKey, PendingSubmission, RejectedSubmission, Recipe, RecipeStep, FormState, Role } from '../types';
 import { initialAppState, freshForm } from './initialState';
 import { REJECT_REASONS } from '../data/reasons';
 import { TODAY } from '../data/taxonomy';
@@ -399,11 +400,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     const loadIntoForm: AppActions['loadIntoForm'] = (src, kind, reportId = null) => {
       const s = stateRef.current;
       const anySrc = src as PendingSubmission & { photoKey?: string };
-      const steps = (anySrc.steps || []).map((t, i) => ({
-        text: typeof t === 'string' ? t : '',
-        photo: !!((anySrc.stepPhotos || [])[i]),
-        photoId: (anySrc.stepPhotos || [])[i] || '',
-        uses: (((anySrc.uses || [])[i]) || []).map((u) => ({ q: u.qb ? '' : String(u.q || ''), u: u.qb ? '' : (u.u || ''), n: u.n, qb: !!u.qb })),
+      const steps = (anySrc.steps || []).map((st) => ({
+        id: st.id,
+        text: st.text,
+        photo: !!st.photoSlotId,
+        photoId: st.photoSlotId || '',
+        uses: (st.uses || []).map((u) => ({ q: u.qb ? '' : String(u.q || ''), u: u.qb ? '' : (u.u || ''), n: u.n, qb: !!u.qb })),
       }));
       const draft = (anySrc.photoKey || anySrc.id || 'd1').replace(/^p-/, '');
       setState((s2) => ({
@@ -418,7 +420,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           portions: anySrc.portions || 4, time: anySrc.time || 30, difficulty: anySrc.difficulty || 2,
           notes: anySrc.notes || '', access: accessOf(s, anySrc as never),
           ingredients: (anySrc.ingredients || []).map((i) => ({ q: i.qb ? '' : String(i.q || ''), u: i.qb ? '' : (i.u || ''), n: i.n || '', qb: !!i.qb })).concat([{ q: '', u: '', n: '', qb: false }]),
-          steps: steps.length ? steps : [{ text: '', uses: [] }],
+          steps: steps.length ? steps : [{ id: newStepId(), text: '', uses: [] }],
           photos: (anySrc.photos && anySrc.photos.length) ? anySrc.photos.slice() : [],
         },
       }));
@@ -464,11 +466,17 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         access: form.access || 'public',
         ownerEmail: myEmail(s),
         ingredients: filled.map((i) => (i.qb ? { q: 0, u: '', n: i.n.trim(), qb: true } : { q: parseFloat(i.q) || 0, u: i.u.trim(), n: i.n.trim() })),
-        steps: steps.map((st) => st.text.trim()),
+        steps: steps.map((st, i): RecipeStep => {
+          const photoSlotId = st.photo ? (st.photoId || `step-${s.draftId}-${i + 1}`) : '';
+          return {
+            id: st.id,
+            text: st.text.trim(),
+            uses: (st.uses || []).map((u) => (u.qb ? { q: 0, u: '', n: u.n, qb: true } : { q: parseFloat(u.q) || 0, u: u.u, n: u.n })),
+            ...(photoSlotId ? { photoSlotId } : {}),
+          };
+        }),
         photos: (form.photos || []).slice(0, 3),
-        stepPhotos: steps.map((st, i) => (st.photo ? (st.photoId || `step-${s.draftId}-${i + 1}`) : '')),
         photoKey: s.draftId,
-        uses: steps.map((st) => (st.uses || []).map((u) => (u.qb ? { q: 0, u: '', n: u.n, qb: true } : { q: parseFloat(u.q) || 0, u: u.u, n: u.n }))),
         ingCount: filled.length, stepCount: steps.length,
       };
     };
@@ -509,10 +517,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
             portions: p.portions, source: p.source, notes: p.notes || '', access: p.access || 'public',
             ownerUid, ownerEmail: p.ownerEmail || '',
             ingredients: p.ingredients?.length ? p.ingredients : [{ q: 0, u: '', n: 'Ver ficha submetida' }],
-            steps: stepsToFirestore(
-              p.steps?.length ? p.steps : ['Método tal como submetido pelo contribuinte.'],
-              p.uses || [], p.stepPhotos || [],
-            ),
+            steps: p.steps?.length ? p.steps : [{ id: newStepId(), text: 'Método tal como submetido pelo contribuinte.', uses: [] }],
             photos: p.photos || [], blurb: p.blurb || p.summary,
           });
           flash(`“${p.title}” já está visível no arquivo.`);
@@ -586,7 +591,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           title: v.title, author: v.author, submitter: v.submitter, nationality: v.nationality, meal: v.meal,
           tastes: v.tastes, time: v.time, difficulty: v.difficulty, portions: v.portions, source: v.source,
           notes: v.notes, access: v.access, ingredients: v.ingredients,
-          steps: stepsToFirestore(v.steps, v.uses, v.stepPhotos),
+          steps: v.steps,
           photos: v.photos, editedOn: TODAY, editedBy,
         };
         setState((s2) => ({
@@ -937,7 +942,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       removeIngredient: (i) => setState((s) => ({ ...s, form: { ...s.form, ingredients: s.form.ingredients.filter((_, j) => j !== i) } })),
       setStepText: (i, text) => setState((s) => { const a = s.form.steps.slice(); a[i] = { ...a[i], text }; return { ...s, form: { ...s.form, steps: a } }; }),
       removeStep: (i) => setState((s) => ({ ...s, form: { ...s.form, steps: s.form.steps.filter((_, j) => j !== i) } })),
-      addStep: () => setState((s) => ({ ...s, form: { ...s.form, steps: s.form.steps.concat([{ text: '', uses: [] }]) } })),
+      addStep: () => setState((s) => ({ ...s, form: { ...s.form, steps: s.form.steps.concat([{ id: newStepId(), text: '', uses: [] }]) } })),
       toggleStepPhoto: (i) => setState((s) => { const a = s.form.steps.slice(); a[i] = { ...a[i], photo: !a[i].photo, photoId: a[i].photoId || `step-${s.draftId}-${i + 1}` }; return { ...s, form: { ...s.form, steps: a } }; }),
       addStepUse: (i, ingredientName) => setState((s) => {
         if (!ingredientName || ingredientName.indexOf('Adicionar um ingrediente') === 0) return s;

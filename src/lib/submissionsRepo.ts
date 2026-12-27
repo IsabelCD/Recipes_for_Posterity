@@ -10,7 +10,10 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import type { FirestoreRecipeStep } from './firestoreRecipes';
-import type { Access, Ingredient, PendingSubmission, RejectedSubmission, Submission, SubmissionStatus } from '../types';
+import { normalizeStoredSteps } from './recipeSteps';
+import type {
+  Access, Ingredient, PendingSubmission, RecipeStep, RejectedSubmission, Submission, SubmissionStatus,
+} from '../types';
 
 const SUBMISSIONS_COLLECTION = 'submissions';
 const RECIPES_COLLECTION = 'recipes';
@@ -54,30 +57,18 @@ export interface SubmissionContent {
   summary: string; flag: string;
 }
 
-// Three parallel arrays (steps/uses/stepPhotos — the shape the contribute
-// form and the old mock PendingSubmission both use) converted into the
-// array-of-maps shape Firestore needs, same convention as
-// firestoreRecipes.ts's toFirestoreRecipeData.
-export function stepsToFirestore(steps: string[], uses: Ingredient[][], stepPhotos: string[]): FirestoreRecipeStep[] {
-  return steps.map((text, i) => {
-    const photoSlotId = stepPhotos[i];
-    return { text, uses: uses[i] ?? [], ...(photoSlotId ? { photoSlotId } : {}) };
-  });
-}
-
 // The contribute form's `formFields()` output, converted into a
 // FirestoreSubmissionData content patch.
 export function contentFromFormFields(v: {
   title: string; author: string; nationality: string; meal: string;
   tastes: string[]; time: number; difficulty: number; portions: number; source: string;
-  notes: string; access: Access; ingredients: Ingredient[]; steps: string[]; uses: Ingredient[][];
-  stepPhotos: string[]; photos: string[];
+  notes: string; access: Access; ingredients: Ingredient[]; steps: RecipeStep[]; photos: string[];
 }, summary: string, flag: string): SubmissionContent {
   return {
     title: v.title, author: v.author, nationality: v.nationality, meal: v.meal,
     tastes: v.tastes, time: v.time, difficulty: v.difficulty, portions: v.portions, source: v.source,
     notes: v.notes, access: v.access, ingredients: v.ingredients,
-    steps: stepsToFirestore(v.steps, v.uses, v.stepPhotos),
+    steps: v.steps,
     photos: v.photos, summary, flag,
   };
 }
@@ -96,9 +87,7 @@ function toPendingSubmission(id: string, data: FirestoreSubmissionData): Pending
     time: data.time, difficulty: data.difficulty, portions: data.portions, source: data.source,
     wait: waitLabel(data.createdAt), summary: data.summary, flag: data.flag,
     ingredients: data.ingredients,
-    steps: data.steps.map((s) => s.text),
-    uses: data.steps.map((s) => s.uses),
-    stepPhotos: data.steps.map((s) => s.photoSlotId ?? ''),
+    steps: normalizeStoredSteps(data.steps),
     access: data.access, ownerUid: data.ownerUid, ownerEmail: data.ownerEmail, notes: data.notes,
     photos: data.photos,
   };

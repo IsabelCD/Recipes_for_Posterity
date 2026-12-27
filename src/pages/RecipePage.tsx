@@ -95,9 +95,10 @@ export function RecipePage() {
           <div data-print-sec className="print-sec" style={{ padding: '48px 0 0' }}>
             <h2 style={{ margin: '0 0 22px', fontSize: 30 }}>Método</h2>
             <div data-print-steps className="print-steps">
-              {r.steps.map((text, i) => {
-                const uses = (r.uses && r.uses[i]) || [];
-                const photoId = (r.stepPhotos || [])[i];
+              {r.steps.map((step, i) => {
+                const { text } = step;
+                const uses = step.uses || [];
+                const photoId = step.photoSlotId;
                 return (
                   <div key={i} className="step-row">
                     <CmykNumeral value={String(i + 1).padStart(2, '0')} style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 34 }} />

@@ -1,12 +1,17 @@
 import type { AppState, FormState } from '../types';
 import { INITIAL_PANTRY } from '../data/content';
+import { newStepId } from '../lib/recipeSteps';
 
 export function freshForm(submitter = ''): FormState {
   return {
     title: '', author: '', submitter, source: '', nationality: '', meal: 'Prato principal',
     tastes: [], portions: 4, time: 30, difficulty: 2, notes: '', access: 'public',
     ingredients: [{ q: '', u: '', n: '' }, { q: '', u: '', n: '' }, { q: '', u: '', n: '' }],
-    steps: [{ text: '', uses: [] }, { text: '', uses: [] }, { text: '', uses: [] }],
+    steps: [
+      { id: newStepId(), text: '', uses: [] },
+      { id: newStepId(), text: '', uses: [] },
+      { id: newStepId(), text: '', uses: [] },
+    ],
     photos: [],
   };
 }

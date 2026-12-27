@@ -22,7 +22,7 @@ export function AdminPage() {
       {state.pending.map((p) => {
         const reason = state.queueReason[p.id];
         const dish = (p.photos || []).length;
-        const steps = (p.stepPhotos || []).filter(Boolean).length;
+        const steps = p.steps.filter((st) => st.photoSlotId).length;
         const photoLine = !dish && !steps ? 'Sem fotografias anexadas.'
           : `${dish === 1 ? 'Uma fotografia do prato' : `${dish} fotografias do prato`}, ${steps === 0 ? 'nenhuma nos passos' : steps === 1 ? 'uma num passo' : `${steps} nos passos`}.`;
         return (

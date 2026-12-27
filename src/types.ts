@@ -27,6 +27,16 @@ export interface CommentReply {
   id?: string;
 }
 
+// One step of a recipe. `id` is stable for the life of the step (see
+// src/lib/recipeSteps.ts); `uses` is how much of each ingredient this step
+// uses; `photoSlotId` is still the placeholder it always was.
+export interface RecipeStep {
+  id: string;
+  text: string;
+  uses: Ingredient[];
+  photoSlotId?: string;
+}
+
 export interface Recipe {
   id: string;
   title: string;
@@ -45,15 +55,13 @@ export interface Recipe {
   blurb: string;
   notes: string;
   ingredients: Ingredient[];
-  steps: string[];
-  uses: Ingredient[][];
+  steps: RecipeStep[];
   comments: RecipeComment[];
   access?: Access;
   ownerUid?: string | null;
   ownerEmail?: string;
   circleEmails?: string[];
   photos?: string[];
-  stepPhotos?: string[];
   photoKey?: string;
   editedOn?: string;
   editedBy?: string;
@@ -75,15 +83,13 @@ export interface PendingSubmission {
   summary: string;
   flag: string;
   ingredients: Ingredient[];
-  steps: string[];
-  uses: Ingredient[][];
+  steps: RecipeStep[];
   access?: Access;
   ownerUid?: string;
   ownerEmail?: string;
   notes?: string;
   blurb?: string;
   photos?: string[];
-  stepPhotos?: string[];
   photoKey?: string;
 }
 
@@ -188,6 +194,7 @@ export interface FormUse {
 }
 
 export interface FormStep {
+  id: string;
   text: string;
   uses: FormUse[];
   photo?: boolean;

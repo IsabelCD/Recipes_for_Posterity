@@ -1,8 +1,14 @@
-import type { Me, Recipe } from '../types';
+import type { Ingredient, Me, Recipe } from '../types';
+
+// The seed literals below are written in the prototype's original shape —
+// parallel `steps` / `uses` arrays — which is easier to read and edit by
+// hand than a list of step objects. `RECIPES` (further down) converts them
+// to the app's `Recipe`, with step ids s1…sN.
+type SeedRecipe = Omit<Recipe, 'steps'> & { steps: string[]; uses: Ingredient[][] };
 
 // Seed recipe data, ported from the Claude Design prototype's mock dataset
 // (design-reference/Common Table.dc.html) as closely as possible.
-export const RECIPES: Recipe[] = [
+const SEED_RECIPES: SeedRecipe[] = [
   { id: 'bacalhau', title: 'Bacalhau à Brás', author: 'Maria Fontes', submitter: 'Ana Ribeiro',
     nationality: 'Portuguesa', meal: 'Prato principal', tastes: ['Sem glúten', 'Sem lacticínios'], time: 45, difficulty: 3,
     rating: 4.6, votes: 128, date: '2026-05-12', portions: 4, source: 'https://example.org/bras',
@@ -105,6 +111,11 @@ export const RECIPES: Recipe[] = [
     uses: [[{ q: 500, u: 'g', n: 'chicken thighs' }, { q: 1, u: 'L', n: 'chicken stock' }, { q: 1, u: '', n: 'onion' }, { q: 1, u: '', n: 'habanero' }], [], [{ q: 2, u: '', n: 'tomatoes' }, { q: 1, u: 'tsp', n: 'dried oregano' }], [{ q: 4, u: '', n: 'corn tortillas' }], [{ q: 2, u: '', n: 'limes, juiced' }]],
     comments: [] },
 ];
+
+export const RECIPES: Recipe[] = SEED_RECIPES.map(({ steps, uses, ...rest }) => ({
+  ...rest,
+  steps: steps.map((text, i) => ({ id: `s${i + 1}`, text, uses: uses[i] ?? [] })),
+}));
 
 // The signed-in reader. The ratings she has given are seeded so the
 // statistics page has a history; live actions add to them.
