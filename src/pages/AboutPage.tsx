@@ -9,34 +9,34 @@ export function AboutPage() {
   const { state, actions } = useApp();
   const vis = visibleRecipes(state);
   const aboutCounts = [
-    { n: String(vis.length), k: 'recipes published' },
-    { n: String(new Set(vis.map((r) => r.submitter)).size), k: 'people have submitted one' },
-    { n: String(vis.reduce((a, r) => a + (r.comments || []).length, 0)), k: 'notes left by cooks' },
-    { n: String(state.pending.length + state.rejected.length), k: 'waiting to be read' },
+    { n: String(vis.length), k: 'receitas publicadas' },
+    { n: String(new Set(vis.map((r) => r.submitter)).size), k: 'pessoas já submeteram uma' },
+    { n: String(vis.reduce((a, r) => a + (r.comments || []).length, 0)), k: 'notas deixadas por cozinheiros' },
+    { n: String(state.pending.length + state.rejected.length), k: 'à espera de serem lidas' },
   ];
 
   return (
     <>
       <HeroBanner
         height={300}
-        kicker="About us"
+        kicker="Sobre nós"
         title="Recipes for Posterity"
         titleSize={46}
         src={heroCollage}
-        alt="A collage of dishes from the archive"
+        alt="Uma colagem de pratos do arquivo"
       />
       <div className="page" style={{ maxWidth: 1180, position: 'relative' }}>
         <div style={{ display: 'flex', gap: 40, flexWrap: 'wrap', alignItems: 'flex-start' }}>
           <div style={{ flex: '1 1 480px' }}>
             <h1 style={{ fontSize: 44, lineHeight: 1.04, letterSpacing: '-0.03em', margin: '0 0 16px', maxWidth: '24ch' }}>
-              A household archive, kept properly.
+              Um arquivo doméstico, guardado como deve ser.
             </h1>
             <p style={{ fontSize: 19, lineHeight: 1.55, maxWidth: '60ch', margin: '0 0 12px' }}>
-              My name is Isabel Couto Dias, and I am the creator of this website. This website is an attempt to centralize all the recipes that have worked in my household and to introduce functionalities that would help organize the day to day planning of said meals.{' '}
-              <br />Because this is supposed to be a clean slate to work from, there is a higher level of control over what recipes are accepted in this repository. We want to make sure the instructions are clear, and people can reproduce the recipes.
+              Chamo-me Isabel Couto Dias e sou a criadora deste site. Este site é uma tentativa de centralizar todas as receitas que resultaram bem em minha casa e de introduzir funcionalidades que ajudem a organizar o planeamento diário dessas refeições.{' '}
+              <br />Como este pretende ser um ponto de partida limpo, há um nível mais elevado de controlo sobre as receitas aceites neste repositório. Queremos garantir que as instruções são claras e que as pessoas conseguem reproduzir as receitas.
             </p>
             <p style={{ fontSize: 17, lineHeight: 1.6, maxWidth: '60ch', margin: 0 }} className="text-muted">
-              Anyone can add a recipe and anyone can search what is here. Nothing is published until an editor has read it, and the cook a recipe came from is always named, even when somebody else wrote it down.
+              Qualquer pessoa pode adicionar uma receita e qualquer pessoa pode pesquisar o que aqui está. Nada é publicado sem que um editor o tenha lido, e o cozinheiro de onde a receita veio é sempre indicado, mesmo quando foi outra pessoa a escrevê-la.
             </p>
           </div>
           <div style={{ width: 402, maxWidth: '100%', height: 272, background: '#b6b0a7', borderRadius: 8, overflow: 'hidden' }}>
@@ -60,28 +60,28 @@ export function AboutPage() {
 
         <div className="grid-3" style={{ padding: '60px 0 0' }}>
           <div>
-            <h6 style={{ color: 'var(--color-accent)', margin: '0 0 8px' }}>Who keeps it</h6>
-            <h3 style={{ fontSize: 22, margin: '0 0 8px' }}>For now, one editor (Isabel)</h3>
-            <p style={{ fontSize: 16, lineHeight: 1.6, margin: 0 }}>The archive is run by the people who cook from it. Editors read every submission, check the quantities against the number of portions, and write back with a question when something cannot be cooked as written.</p>
+            <h6 style={{ color: 'var(--color-accent)', margin: '0 0 8px' }}>Quem mantém isto</h6>
+            <h3 style={{ fontSize: 22, margin: '0 0 8px' }}>Por agora, uma editora (a Isabel)</h3>
+            <p style={{ fontSize: 16, lineHeight: 1.6, margin: 0 }}>O arquivo é gerido pelas pessoas que cozinham a partir dele. Os editores leem todas as submissões, verificam as quantidades face ao número de doses, e respondem com uma pergunta quando algo não pode ser cozinhado tal como está escrito.</p>
           </div>
           <div>
-            <h6 style={{ color: 'var(--color-accent)', margin: '0 0 8px' }}>What we publish</h6>
-            <h3 style={{ fontSize: 22, margin: '0 0 8px' }}>Recipes somebody actually cooks</h3>
-            <p style={{ fontSize: 16, lineHeight: 1.6, margin: 0 }}>Family recipes, household staples, the thing you make when there is nothing in. Written in your own words, with the amounts you really use and the steps in the order you do them.</p>
+            <h6 style={{ color: 'var(--color-accent)', margin: '0 0 8px' }}>O que publicamos</h6>
+            <h3 style={{ fontSize: 22, margin: '0 0 8px' }}>Receitas que alguém realmente cozinha</h3>
+            <p style={{ fontSize: 16, lineHeight: 1.6, margin: 0 }}>Receitas de família, básicos da casa, aquilo que se faz quando não há nada em casa. Escritas nas tuas próprias palavras, com as quantidades que realmente usas e os passos pela ordem em que os fazes.</p>
           </div>
           <div>
-            <h6 style={{ color: 'var(--color-accent-2)', margin: '0 0 8px' }}>What we will not</h6>
-            <h3 style={{ fontSize: 22, margin: '0 0 8px' }}>Duplicated or unclear recipes</h3>
-            <p style={{ fontSize: 16, lineHeight: 1.6, margin: 0 }}>We do not want to fill this repository with very similar recipes that will overload the users with the illusion of choices. Additionally, all recipes should be clear enough for a beginner to understand.</p>
+            <h6 style={{ color: 'var(--color-accent-2)', margin: '0 0 8px' }}>O que não fazemos</h6>
+            <h3 style={{ fontSize: 22, margin: '0 0 8px' }}>Receitas duplicadas ou pouco claras</h3>
+            <p style={{ fontSize: 16, lineHeight: 1.6, margin: 0 }}>Não queremos encher este repositório com receitas muito parecidas que sobrecarreguem os utilizadores com a ilusão de escolha. Além disso, todas as receitas devem ser suficientemente claras para que um principiante as entenda.</p>
           </div>
         </div>
 
         <div style={{ padding: '60px 0 0', maxWidth: '60ch' }}>
-          <h2 style={{ fontSize: 30, margin: '0 0 10px' }}>Adding one yourself</h2>
-          <p style={{ fontSize: 17, lineHeight: 1.6, margin: '0 0 18px' }}>Three short pages of questions: what it is called and who it came from, then the ingredients and the steps with the amount used at each one, then anything else worth knowing. Only the title and one ingredient are required.</p>
+          <h2 style={{ fontSize: 30, margin: '0 0 10px' }}>Adicionar a tua</h2>
+          <p style={{ fontSize: 17, lineHeight: 1.6, margin: '0 0 18px' }}>Três páginas curtas de perguntas: como se chama e de quem veio, depois os ingredientes e os passos com a quantidade usada em cada um, depois qualquer outra coisa que valha a pena saber. Só o título e um ingrediente são obrigatórios.</p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-            <a className="btn btn-primary" href="#" onClick={(e) => { e.preventDefault(); actions.go('contribute'); }}>Add a recipe</a>
-            <a className="btn btn-secondary" href="#" onClick={(e) => { e.preventDefault(); actions.go('search'); }}>Read what is here</a>
+            <a className="btn btn-primary" href="#" onClick={(e) => { e.preventDefault(); actions.go('contribute'); }}>Adicionar uma receita</a>
+            <a className="btn btn-secondary" href="#" onClick={(e) => { e.preventDefault(); actions.go('search'); }}>Ler o que já está aqui</a>
           </div>
         </div>
       </div>

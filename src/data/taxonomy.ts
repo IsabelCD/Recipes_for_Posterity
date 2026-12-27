@@ -1,10 +1,10 @@
 export const TASTES = [
-  'Spicy', 'Vegan', 'Vegetarian', 'Gluten-free', 'Dairy-free', 'Nut-free',
-  'High-protein', 'Low-carb', 'Healthy', 'Quick', 'Budget-friendly', 'One-pot',
+  'Picante', 'Vegan', 'Vegetariano', 'Sem glúten', 'Sem lacticínios', 'Sem frutos secos',
+  'Rico em proteína', 'Poucos hidratos de carbono', 'Saudável', 'Rápido', 'Económico', 'Num só tacho',
 ];
 
 export const MEALS = [
-  'Breakfast', 'Starter', 'Soup', 'Main dish', 'Side dish', 'Dessert', 'Baking', 'Snack', 'Drink',
+  'Pequeno-almoço', 'Entrada', 'Sopa', 'Prato principal', 'Acompanhamento', 'Sobremesa', 'Pastelaria', 'Lanche', 'Bebida',
 ];
 
 export const TODAY = '2026-08-15';

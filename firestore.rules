@@ -300,6 +300,38 @@ service cloud.firestore {
         return request.auth != null && resource.data.ownerUid == request.auth.uid;
       }
 
+      // Phase 2c: a submission is either a brand-new recipe (`kind` 'new', or
+      // absent on documents written before this phase) or an amendment to
+      // one already-published recipe (`kind` 'amendment' + `targetRecipeId`).
+      // An amendment can only be created by the target recipe's own owner,
+      // and its `access` must start out equal to the live recipe's — the
+      // amendment path never changes who can see a recipe. Rules only see
+      // the recipe as it is *now*: nothing here can stop an editor applying
+      // a stale amendment later (documented in the README).
+      function targetRecipe(id) {
+        return get(/databases/$(database)/documents/recipes/$(id)).data;
+      }
+
+      function amendmentTargetValid() {
+        return (request.resource.data.get('kind', 'new') == 'new'
+            && request.resource.data.get('targetRecipeId', null) == null)
+          || (request.resource.data.get('kind', 'new') == 'amendment'
+            && request.resource.data.get('targetRecipeId', null) is string
+            && request.resource.data.targetRecipeId.size() > 0
+            && targetRecipe(request.resource.data.targetRecipeId).ownerUid == request.auth.uid
+            && targetRecipe(request.resource.data.targetRecipeId).access == request.resource.data.access);
+      }
+
+      // Neither the kind nor the target can ever change once a submission
+      // exists — a 'new' submission can't become an amendment (or the
+      // reverse), and an amendment can't be re-pointed at another recipe.
+      // `.get(key, default)` keeps this working on documents that predate
+      // the fields.
+      function kindAndTargetUnchanged() {
+        return request.resource.data.get('kind', 'new') == resource.data.get('kind', 'new')
+          && request.resource.data.get('targetRecipeId', null) == resource.data.get('targetRecipeId', null);
+      }
+
       // A reader creating their own submission. Exactly these fields, no
       // smuggled moderation state (reason/note/decidedBy/decidedAt must
       // start blank — only an editor's later update can set them) and no
@@ -307,6 +339,7 @@ service cloud.firestore {
       function ownerCreate() {
         return request.auth != null
           && request.resource.data.ownerUid == request.auth.uid
+          && amendmentTargetValid()
           && request.resource.data.ownerEmail == request.auth.token.email
           && request.resource.data.status == 'pending'
           && request.resource.data.title is string && request.resource.data.title.size() > 0
@@ -323,20 +356,31 @@ service cloud.firestore {
             'ownerUid', 'ownerEmail', 'submitter', 'status', 'title', 'author', 'nationality',
             'meal', 'tastes', 'time', 'difficulty', 'portions', 'source', 'notes',
             'access', 'ingredients', 'steps', 'photos', 'summary', 'flag', 'reason', 'note',
-            'decidedBy', 'decidedAt', 'createdAt', 'updatedAt',
+            'decidedBy', 'decidedAt', 'createdAt', 'updatedAt', 'kind', 'targetRecipeId',
           ]);
       }
 
       // The owner editing and resubmitting their own needs_revision
       // submission. Only the status transition and the recipe content
-      // move — identity fields cannot.
+      // move — identity fields cannot, and neither can the moderation
+      // trail (reason/note/decidedBy/decidedAt), `createdAt`, `kind` or
+      // `targetRecipeId`. An amendment's `access` is locked to what it
+      // already was.
       function ownerResubmit() {
         return isOwner()
           && resource.data.status == 'needs_revision'
           && request.resource.data.status == 'pending'
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.ownerEmail == resource.data.ownerEmail
-          && request.resource.data.updatedAt == request.time;
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'updatedAt', 'title', 'author', 'nationality', 'meal', 'tastes', 'time',
+            'difficulty', 'portions', 'source', 'notes', 'access', 'ingredients', 'steps',
+            'photos', 'summary', 'flag',
+          ])
+          && kindAndTargetUnchanged()
+          && (resource.data.get('kind', 'new') != 'amendment'
+            || request.resource.data.access == resource.data.access);
       }
 
       // An editor sending a submission back for revision or rejecting it
@@ -349,6 +393,7 @@ service cloud.firestore {
           && request.resource.data.status in ['needs_revision', 'rejected']
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.ownerEmail == resource.data.ownerEmail
+          && kindAndTargetUnchanged()
           && request.resource.data.reason is string && request.resource.data.reason.size() > 0
           && request.resource.data.decidedAt == request.time;
       }
@@ -359,7 +404,8 @@ service cloud.firestore {
         return isEditor()
           && request.resource.data.status == resource.data.status
           && request.resource.data.ownerUid == resource.data.ownerUid
-          && request.resource.data.ownerEmail == resource.data.ownerEmail;
+          && request.resource.data.ownerEmail == resource.data.ownerEmail
+          && kindAndTargetUnchanged();
       }
 
       // List-query provability, same trick as recipes/{recipeId} above: a

@@ -7,10 +7,11 @@ import { Timestamp, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firest
 import { auth, db } from '../lib/firebase';
 import { amendRecipe, loadVisibleRecipes, type VisibilityContext } from '../lib/recipesRepo';
 import {
-  amendSubmissionContent, contentFromFormFields, createSubmission, discardSubmission,
+  amendSubmissionContent, applyAmendment as applyAmendmentOp, contentFromFormFields, createSubmission, discardSubmission,
   publishSubmission as publishSubmissionOp, queryModerationQueue, queryMySubmissions,
-  rejectSubmission as rejectSubmissionOp, requestRevision, resubmitSubmission, stepsToFirestore,
+  rejectSubmission as rejectSubmissionOp, requestRevision, resubmitSubmission,
 } from '../lib/submissionsRepo';
+import { dedupeStepIds, findDuplicateStepId, newStepId } from '../lib/recipeSteps';
 import { clearRating, loadMyRatings, rateRecipe } from '../lib/ratingsRepo';
 import { loadComments, postComment as postCommentOp, postReply as postReplyOp } from '../lib/commentsRepo';
 import {
@@ -20,7 +21,7 @@ import {
   closeAsk, createAsk, queryAllAsksForEditor, queryMyAsks, queryPublicAsks, replyToAsk, setAskPublished,
 } from '../lib/asksRepo';
 import { findUserByEmail, queryEditors, setMyCircleEmails, setUserRole } from '../lib/usersRepo';
-import type { AppState, Access, CurrentUser, PageKey, PendingSubmission, RejectedSubmission, Recipe, FormState, Role } from '../types';
+import type { AppState, Access, CurrentUser, PageKey, PendingSubmission, RejectedSubmission, Recipe, RecipeStep, FormState, Role } from '../types';
 import { initialAppState, freshForm } from './initialState';
 import { REJECT_REASONS } from '../data/reasons';
 import { TODAY } from '../data/taxonomy';
@@ -86,20 +87,20 @@ function mapAuthError(e: unknown): string {
   const code = (e as { code?: string } | null)?.code || '';
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'There is already an account with that email. Sign in instead.';
+      return 'Já existe uma conta com esse email. Inicia sessão em vez disso.';
     case 'auth/invalid-email':
-      return 'That email address does not look complete.';
+      return 'Esse endereço de email não parece estar completo.';
     case 'auth/weak-password':
-      return 'The password needs at least eight characters.';
+      return 'A palavra-passe precisa de pelo menos oito caracteres.';
     case 'auth/wrong-password':
-      return 'That password does not match the account.';
+      return 'Essa palavra-passe não corresponde à conta.';
     case 'auth/user-not-found':
     case 'auth/invalid-credential':
-      return 'There is no account with that email address yet, or the password does not match. Choose “Create an account” if you have not signed up.';
+      return 'Ainda não há nenhuma conta com esse endereço de email, ou a palavra-passe não corresponde. Escolhe "Criar uma conta" se ainda não te registaste.';
     case 'auth/too-many-requests':
-      return 'Too many attempts — please wait a moment and try again.';
+      return 'Demasiadas tentativas — espera um pouco e tenta de novo.';
     default:
-      return 'Something went wrong signing you in. Please try again.';
+      return 'Algo correu mal ao iniciar sessão. Tenta de novo.';
   }
 }
 
@@ -181,6 +182,11 @@ export interface AppActions {
   saveEdit(): void;
   saveEditAndPublish(): void;
   resubmitOwnSubmission(): void;
+  // Owner-only: starts a proposed change to one of their own published
+  // recipes, pre-filled from the live recipe. Nothing is written until the
+  // form is submitted, and the live recipe never changes until an editor
+  // approves.
+  startAmendment(recipeId: string): void;
 
   // ── my page ──
   setCircleDraft(v: string): void;
@@ -201,7 +207,7 @@ export interface AppActions {
 
   // ── admin queue ──
   publishSubmission(p: PendingSubmission): void;
-  loadIntoForm(src: PendingSubmission | AppState['recipes'][number], kind: 'pending' | 'mine' | 'recipe', reportId?: string | null): void;
+  loadIntoForm(src: PendingSubmission | AppState['recipes'][number], kind: 'pending' | 'mine' | 'recipe' | 'amendment', reportId?: string | null): void;
   pickQueueReason(id: string, label: string): void;
   setQueueNote(id: string, v: string): void;
   approveSubmission(id: string): void;
@@ -282,7 +288,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       .catch((e) => {
         console.error('[recipes] failed to load', e);
         setState((s) => ({ ...s, recipesLoading: false }));
-        flash('Could not load recipes. Please try refreshing the page.');
+        flash('Não foi possível carregar as receitas. Tenta atualizar a página.');
       });
   }, [flash, applyMyRatingsFor]);
 
@@ -305,7 +311,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       .catch((e) => {
         console.error('[submissions] failed to load', e);
         setState((s) => ({ ...s, submissionsLoading: false }));
-        flash('Could not load your submissions. Please try refreshing the page.');
+        flash('Não foi possível carregar as tuas submissões. Tenta atualizar a página.');
       });
   }, [flash]);
 
@@ -392,33 +398,41 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       const inList = s.selected.indexOf(id) !== -1;
       const title = s.recipes.find((r) => r.id === id)?.title || 'Recipe';
       setState((s2) => ({ ...s2, selected: inList ? s2.selected.filter((x) => x !== id) : s2.selected.concat([id]) }));
-      flash(inList ? `“${title}” removed from your shopping list.` : `“${title}” added to your shopping list.`);
+      flash(inList ? `“${title}” removida da tua lista de compras.` : `“${title}” adicionada à tua lista de compras.`);
     };
 
     // A submission or a published recipe, poured back into the submission form.
     const loadIntoForm: AppActions['loadIntoForm'] = (src, kind, reportId = null) => {
       const s = stateRef.current;
       const anySrc = src as PendingSubmission & { photoKey?: string };
-      const steps = (anySrc.steps || []).map((t, i) => ({
-        text: typeof t === 'string' ? t : '',
-        photo: !!((anySrc.stepPhotos || [])[i]),
-        photoId: (anySrc.stepPhotos || [])[i] || '',
-        uses: (((anySrc.uses || [])[i]) || []).map((u) => ({ q: u.qb ? '' : String(u.q || ''), u: u.qb ? '' : (u.u || ''), n: u.n, qb: !!u.qb })),
-      }));
+      // A repeated step id (it can't happen through the app, but nothing in
+      // Firestore forbids it) is repaired here, in form state only — the
+      // stored document is untouched until the user saves.
+      const steps = dedupeStepIds((anySrc.steps || []).map((st) => ({
+        id: st.id,
+        text: st.text,
+        photo: !!st.photoSlotId,
+        photoId: st.photoSlotId || '',
+        uses: (st.uses || []).map((u) => ({ q: u.qb ? '' : String(u.q || ''), u: u.qb ? '' : (u.u || ''), n: u.n, qb: !!u.qb })),
+      })));
+      // The published recipe this form is proposing changes to, if it is an
+      // amendment: the recipe itself for a new proposal, or the target of an
+      // amendment submission being revised/corrected.
+      const amendsRecipeId = kind === 'amendment' ? anySrc.id : (anySrc.kind === 'amendment' ? anySrc.targetRecipeId : undefined);
       const draft = (anySrc.photoKey || anySrc.id || 'd1').replace(/^p-/, '');
       setState((s2) => ({
         ...s2, page: 'contribute', formStep: 1, formDone: false, formError: '', draftId: draft,
-        editTarget: { kind, id: anySrc.id, title: anySrc.title, reportId: reportId || null },
+        editTarget: { kind, id: anySrc.id, title: anySrc.title, reportId: reportId || null, ...(amendsRecipeId ? { amendsRecipeId } : {}) },
         form: {
-          title: anySrc.title || '', author: anySrc.author === 'unknown' ? '' : (anySrc.author || ''),
+          title: anySrc.title || '', author: anySrc.author === 'desconhecido' ? '' : (anySrc.author || ''),
           submitter: anySrc.submitter || '', source: anySrc.source || '',
-          nationality: anySrc.nationality === 'Not given' ? '' : (anySrc.nationality || ''),
-          meal: anySrc.meal || 'Main dish',
-          tastes: (anySrc.tastes || []).filter((t) => t !== 'Not given'),
+          nationality: anySrc.nationality === 'Não indicada' ? '' : (anySrc.nationality || ''),
+          meal: anySrc.meal || 'Prato principal',
+          tastes: (anySrc.tastes || []).filter((t) => t !== 'Não indicado'),
           portions: anySrc.portions || 4, time: anySrc.time || 30, difficulty: anySrc.difficulty || 2,
           notes: anySrc.notes || '', access: accessOf(s, anySrc as never),
           ingredients: (anySrc.ingredients || []).map((i) => ({ q: i.qb ? '' : String(i.q || ''), u: i.qb ? '' : (i.u || ''), n: i.n || '', qb: !!i.qb })).concat([{ q: '', u: '', n: '', qb: false }]),
-          steps: steps.length ? steps : [{ text: '', uses: [] }],
+          steps: steps.length ? steps : [{ id: newStepId(), text: '', uses: [] }],
           photos: (anySrc.photos && anySrc.photos.length) ? anySrc.photos.slice() : [],
         },
       }));
@@ -439,12 +453,13 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     // each call site below (rather than folded into one shared
     // validator) so none of their existing wording has to change.
     const stepsAndAmountsError = (form: FormState): string => {
-      if (!form.steps.some((st) => st.text.trim())) return 'Please write at least one step.';
+      if (!form.steps.some((st) => st.text.trim())) return 'Escreve pelo menos um passo.';
+      if (findDuplicateStepId(form.steps) !== null) return 'Dois passos ficaram com o mesmo identificador interno. Recarrega a página e tenta de novo.';
       if (form.ingredients.some((i) => i.n.trim() && !i.qb && !isValidAmount(i.q))) {
-        return 'Ingredient amounts must be a number (e.g. 400), unless marked q.b.';
+        return 'As quantidades dos ingredientes têm de ser um número (por exemplo, 400), a não ser que estejam marcadas q.b.';
       }
       if (form.steps.some((st) => st.uses.some((u) => !u.qb && !isValidAmount(u.q)))) {
-        return 'Step amounts must be a number (e.g. 400), unless marked q.b.';
+        return 'As quantidades dos passos têm de ser um número (por exemplo, 400), a não ser que estejam marcadas q.b.';
       }
       return '';
     };
@@ -454,21 +469,27 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       const filled = form.ingredients.filter((i) => i.n.trim());
       const steps = form.steps.filter((st) => st.text.trim());
       return {
-        title: form.title.trim(), author: form.author.trim() || 'unknown',
-        submitter: form.submitter.trim() || 'anonymous',
-        nationality: form.nationality.trim() || 'Not given', meal: form.meal,
-        tastes: form.tastes.length ? form.tastes : ['Not given'],
+        title: form.title.trim(), author: form.author.trim() || 'desconhecido',
+        submitter: form.submitter.trim() || 'anónimo',
+        nationality: form.nationality.trim() || 'Não indicada', meal: form.meal,
+        tastes: form.tastes.length ? form.tastes : ['Não indicado'],
         time: Number(form.time) || 30, difficulty: Number(form.difficulty) || 2,
         portions: Number(form.portions) || 4, source: form.source.trim(),
         notes: form.notes.trim(),
         access: form.access || 'public',
         ownerEmail: myEmail(s),
         ingredients: filled.map((i) => (i.qb ? { q: 0, u: '', n: i.n.trim(), qb: true } : { q: parseFloat(i.q) || 0, u: i.u.trim(), n: i.n.trim() })),
-        steps: steps.map((st) => st.text.trim()),
+        steps: steps.map((st, i): RecipeStep => {
+          const photoSlotId = st.photo ? (st.photoId || `step-${s.draftId}-${i + 1}`) : '';
+          return {
+            id: st.id,
+            text: st.text.trim(),
+            uses: (st.uses || []).map((u) => (u.qb ? { q: 0, u: '', n: u.n, qb: true } : { q: parseFloat(u.q) || 0, u: u.u, n: u.n })),
+            ...(photoSlotId ? { photoSlotId } : {}),
+          };
+        }),
         photos: (form.photos || []).slice(0, 3),
-        stepPhotos: steps.map((st, i) => (st.photo ? (st.photoId || `step-${s.draftId}-${i + 1}`) : '')),
         photoKey: s.draftId,
-        uses: steps.map((st) => (st.uses || []).map((u) => (u.qb ? { q: 0, u: '', n: u.n, qb: true } : { q: parseFloat(u.q) || 0, u: u.u, n: u.n }))),
         ingCount: filled.length, stepCount: steps.length,
       };
     };
@@ -500,27 +521,42 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     // the change is visible immediately with no page reload.
     const publishSubmission = (p: PendingSubmission) => {
       const ownerUid = p.ownerUid;
-      if (!ownerUid) { flash('This submission is missing an owner and cannot be published.'); return; }
+      if (!ownerUid) { flash('Esta submissão não tem um autor associado e não pode ser publicada.'); return; }
       (async () => {
         try {
+          // An amendment updates the recipe it targets, in place — it must
+          // never go down the new-recipe path below (which would mint a
+          // second recipe id; publishSubmissionOp refuses one outright).
+          if (p.kind === 'amendment' && p.targetRecipeId) {
+            await applyAmendmentOp(p.id, p.targetRecipeId, {
+              title: p.title, author: p.author, nationality: p.nationality, meal: p.meal,
+              tastes: p.tastes, time: p.time, difficulty: p.difficulty, portions: p.portions, source: p.source,
+              notes: p.notes || '', access: p.access || 'public',
+              ingredients: p.ingredients, steps: p.steps, photos: p.photos || [],
+              editedOn: TODAY, editedBy: me(stateRef.current).name || 'Um editor',
+            });
+            flash(`As alterações a “${p.title}” foram aplicadas à receita.`);
+            refreshRecipesNow();
+            refreshSubmissionsNow();
+            return;
+          }
           await publishSubmissionOp({
             id: p.id, title: p.title, author: p.author, submitter: p.submitter, nationality: p.nationality,
             meal: p.meal, tastes: p.tastes, time: p.time, difficulty: p.difficulty,
             portions: p.portions, source: p.source, notes: p.notes || '', access: p.access || 'public',
             ownerUid, ownerEmail: p.ownerEmail || '',
-            ingredients: p.ingredients?.length ? p.ingredients : [{ q: 0, u: '', n: 'See submitted sheet' }],
-            steps: stepsToFirestore(
-              p.steps?.length ? p.steps : ['Method as submitted by the contributor.'],
-              p.uses || [], p.stepPhotos || [],
-            ),
+            ingredients: p.ingredients?.length ? p.ingredients : [{ q: 0, u: '', n: 'Ver ficha submetida' }],
+            steps: p.steps?.length ? p.steps : [{ id: newStepId(), text: 'Método tal como submetido pelo contribuinte.', uses: [] }],
             photos: p.photos || [], blurb: p.blurb || p.summary,
           });
-          flash(`“${p.title}” is now live in the archive.`);
+          flash(`“${p.title}” já está visível no arquivo.`);
           refreshRecipesNow();
           refreshSubmissionsNow();
         } catch (e) {
           console.error('[submissions] publish failed', e);
-          flash('Could not publish this recipe. Please try again.');
+          flash(p.kind === 'amendment'
+            ? 'Não foi possível aplicar esta alteração. Se a receita já não existir, rejeita a alteração.'
+            : 'Não foi possível publicar esta receita. Tenta de novo.');
         }
       })();
     };
@@ -534,15 +570,15 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       const s = stateRef.current;
       const p = (from === 'pending' ? s.pending : s.rejected).find((x) => x.id === id);
       if (!p) return;
-      const decidedBy = me(s).name || 'An editor';
+      const decidedBy = me(s).name || 'Um editor';
       let reason: string;
       let note: string;
       if (from === 'pending') {
         reason = s.queueReason[id];
-        if (!reason) { flash('Choose a reason first.'); return; }
+        if (!reason) { flash('Escolhe primeiro um motivo.'); return; }
         note = (s.queueNote[id] || '').trim();
       } else {
-        reason = (p as RejectedSubmission).reason || 'Not revised';
+        reason = (p as RejectedSubmission).reason || 'Não revista';
         note = (p as RejectedSubmission).note || '';
       }
       const clear = (obj: Record<string, string>) => { const o = { ...obj }; delete o[id]; return o; };
@@ -552,12 +588,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           else await rejectSubmissionOp(id, decidedBy, reason, note);
           setState((s2) => ({ ...s2, queueReason: clear(s2.queueReason), queueNote: clear(s2.queueNote) }));
           flash(decision === 'revise'
-            ? `Sent back to ${p.submitter} to revise. It waits in Pending revision.`
-            : `“${p.title}” rejected — ${reason.toLowerCase()}. ${p.submitter} has been told why.`);
+            ? `Devolvida a ${p.submitter} para revisão. Fica em Pendente de revisão.`
+            : `“${p.title}” rejeitada — ${reason.toLowerCase()}. ${p.submitter} foi informado do motivo.`);
           refreshSubmissionsNow();
         } catch (e) {
           console.error('[submissions] decision failed', e);
-          flash('Could not save that decision. Please try again.');
+          flash('Não foi possível guardar essa decisão. Tenta de novo.');
         }
       })();
     };
@@ -567,9 +603,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       const t = s.editTarget;
       if (!t) return;
       const form = s.form;
-      if (!form.title.trim()) { setState((s2) => ({ ...s2, formStep: 1, formError: 'The recipe still needs a title.' })); return; }
+      if (!form.title.trim()) { setState((s2) => ({ ...s2, formStep: 1, formError: 'A receita ainda precisa de um título.' })); return; }
       const v = formFields(form, s);
-      if (!v.ingCount) { setState((s2) => ({ ...s2, formStep: 2, formError: 'Leave at least one ingredient on the list.' })); return; }
+      if (!v.ingCount) { setState((s2) => ({ ...s2, formStep: 2, formError: 'Deixa pelo menos um ingrediente na lista.' })); return; }
       const amendStepsErr = stepsAndAmountsError(form);
       if (amendStepsErr) { setState((s2) => ({ ...s2, formStep: 2, formError: amendStepsErr })); return; }
       if (t.kind === 'recipe') {
@@ -581,12 +617,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         // this app is just paired with its own real write, not atomic
         // with it.
         const reportId = t.reportId;
-        const editedBy = me(s).name || 'An editor';
+        const editedBy = me(s).name || 'Um editor';
         const content = {
           title: v.title, author: v.author, submitter: v.submitter, nationality: v.nationality, meal: v.meal,
           tastes: v.tastes, time: v.time, difficulty: v.difficulty, portions: v.portions, source: v.source,
           notes: v.notes, access: v.access, ingredients: v.ingredients,
-          steps: stepsToFirestore(v.steps, v.uses, v.stepPhotos),
+          steps: v.steps,
           photos: v.photos, editedOn: TODAY, editedBy,
         };
         setState((s2) => ({
@@ -597,7 +633,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         (async () => {
           try {
             await amendRecipe(t.id, content);
-            flash(`New version of “${v.title}” saved.${reportId ? ' The reader who reported it has been told.' : ''}`);
+            flash(`Nova versão de “${v.title}” guardada.${reportId ? ' O leitor que a reportou foi avisado.' : ''}`);
             refreshRecipesNow();
             if (reportId) {
               setState((s2) => ({ ...s2, takedowns: s2.takedowns.filter((x) => x.id !== reportId) }));
@@ -605,7 +641,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
             }
           } catch (e) {
             console.error('[recipes] amend failed', e);
-            flash('Could not save your changes. Please try again.');
+            flash('Não foi possível guardar as tuas alterações. Tenta de novo.');
           }
         })();
         return;
@@ -614,33 +650,44 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       // submission, either keeping it in the queue or publishing it
       // straight away with the amended content.
       const base = s.pending.find((x) => x.id === t.id);
-      if (!base) { flash('This submission is no longer in the queue.'); setState((s2) => ({ ...s2, editTarget: null, page: 'admin' })); return; }
+      if (!base) { flash('Esta submissão já não está na fila.'); setState((s2) => ({ ...s2, editTarget: null, page: 'admin' })); return; }
       const ownerUid = base.ownerUid;
-      if (!ownerUid) { flash('This submission is missing an owner and cannot be amended.'); return; }
-      const content = contentFromFormFields(v, `${v.ingCount} ingredients and ${v.stepCount} steps. ${v.notes || 'No notes added.'}`, 'Amended by an editor.');
+      if (!ownerUid) { flash('Esta submissão não tem um autor associado e não pode ser corrigida.'); return; }
+      const content = contentFromFormFields(v, `${v.ingCount} ingredientes e ${v.stepCount} passos. ${v.notes || 'Sem notas adicionadas.'}`, 'Corrigida por um editor.');
       setState((s2) => ({ ...s2, editTarget: null, formStep: 1, formError: '', page: 'admin' }));
       window.scrollTo(0, 0);
       (async () => {
         try {
-          if (publishAfter) {
+          if (publishAfter && base.kind === 'amendment' && base.targetRecipeId) {
+            // Corrected, then applied to the recipe it amends — not published
+            // as a new one.
+            await applyAmendmentOp(base.id, base.targetRecipeId, {
+              title: v.title, author: v.author, nationality: v.nationality, meal: v.meal,
+              tastes: v.tastes, time: v.time, difficulty: v.difficulty, portions: v.portions, source: v.source,
+              notes: v.notes, access: v.access, ingredients: content.ingredients, steps: content.steps,
+              photos: content.photos, editedOn: TODAY, editedBy: me(s).name || 'Um editor',
+            });
+            flash(`As alterações a “${v.title}” foram aplicadas à receita.`);
+            refreshRecipesNow();
+          } else if (publishAfter) {
             await publishSubmissionOp({
               id: base.id, title: v.title, author: v.author, submitter: v.submitter, nationality: v.nationality,
               meal: v.meal, tastes: v.tastes, time: v.time, difficulty: v.difficulty,
               portions: v.portions, source: v.source, notes: v.notes, access: v.access,
               ownerUid, ownerEmail: base.ownerEmail || v.ownerEmail,
               ingredients: content.ingredients, steps: content.steps, photos: content.photos,
-              blurb: v.notes || `Submitted by ${v.submitter}.`,
+              blurb: v.notes || `Submetida por ${v.submitter}.`,
             });
-            flash(`“${v.title}” is now live in the archive.`);
+            flash(`“${v.title}” já está visível no arquivo.`);
             refreshRecipesNow();
           } else {
             await amendSubmissionContent(base.id, content);
-            flash(`Your changes to “${v.title}” are saved. It is still waiting for approval.`);
+            flash(`As tuas alterações a “${v.title}” estão guardadas. Continua à espera de aprovação.`);
           }
           refreshSubmissionsNow();
         } catch (e) {
           console.error('[submissions] amend failed', e);
-          flash('Could not save your changes. Please try again.');
+          flash('Não foi possível guardar as tuas alterações. Tenta de novo.');
         }
       })();
     };
@@ -653,22 +700,22 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       const t = s.editTarget;
       if (!t || t.kind !== 'mine') return;
       const form = s.form;
-      if (!form.title.trim()) { setState((s2) => ({ ...s2, formStep: 1, formError: 'The recipe still needs a title.' })); return; }
+      if (!form.title.trim()) { setState((s2) => ({ ...s2, formStep: 1, formError: 'A receita ainda precisa de um título.' })); return; }
       const v = formFields(form, s);
-      if (!v.ingCount) { setState((s2) => ({ ...s2, formStep: 2, formError: 'Leave at least one ingredient on the list.' })); return; }
+      if (!v.ingCount) { setState((s2) => ({ ...s2, formStep: 2, formError: 'Deixa pelo menos um ingrediente na lista.' })); return; }
       const resubmitStepsErr = stepsAndAmountsError(form);
       if (resubmitStepsErr) { setState((s2) => ({ ...s2, formStep: 2, formError: resubmitStepsErr })); return; }
-      const content = contentFromFormFields(v, `${v.ingCount} ingredients and ${v.stepCount} steps. ${v.notes || 'No notes added.'}`, '');
+      const content = contentFromFormFields(v, `${v.ingCount} ingredientes e ${v.stepCount} passos. ${v.notes || 'Sem notas adicionadas.'}`, '');
       setState((s2) => ({ ...s2, editTarget: null, formStep: 1, formError: '', page: 'me' }));
       window.scrollTo(0, 0);
       (async () => {
         try {
           await resubmitSubmission(t.id, content);
-          flash(`“${v.title}” has been sent back for another look.`);
+          flash(`“${v.title}” foi enviada de novo para revisão.`);
           refreshSubmissionsNow();
         } catch (e) {
           console.error('[submissions] resubmit failed', e);
-          flash('Could not send your revised copy. Please try again.');
+          flash('Não foi possível enviar a tua cópia revista. Tenta de novo.');
         }
       })();
     };
@@ -680,13 +727,29 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       (async () => {
         try {
           await discardSubmission(id);
-          flash(`“${p.title}” has been discarded.`);
+          flash(`“${p.title}” foi descartada.`);
           refreshSubmissionsNow();
         } catch (e) {
           console.error('[submissions] discard failed', e);
-          flash('Could not discard this submission. Please try again.');
+          flash('Não foi possível descartar esta submissão. Tenta de novo.');
         }
       })();
+    };
+
+    // Owner-only. One open amendment per recipe: a pending or needs_revision
+    // one blocks a new request (a rejected one doesn't). This is a client
+    // convenience only — Firestore Rules can't enforce uniqueness across
+    // documents, so a determined owner could still file two; an editor
+    // applying them in turn would have the second overwrite the first.
+    const startAmendment = (recipeId: string) => {
+      const s = stateRef.current;
+      const r = s.recipes.find((x) => x.id === recipeId);
+      const uid = s.currentUser?.uid;
+      if (!r || !uid || !r.ownerUid || r.ownerUid !== uid) { flash('Só quem submeteu esta receita lhe pode propor alterações.'); return; }
+      const open = s.mySubmissions.some((x) => x.kind === 'amendment' && x.targetRecipeId === recipeId
+        && (x.status === 'pending' || x.status === 'needs_revision'));
+      if (open) { flash('Já tens uma alteração a esta receita em curso. Vê-a na tua página.'); return; }
+      loadIntoForm(r, 'amendment');
     };
 
     return {
@@ -709,9 +772,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const s = stateRef.current;
         const email = s.signEmail.trim().toLowerCase();
         const name = s.signName.trim();
-        if (!name) { setState((s2) => ({ ...s2, signError: 'Give the name your notes should be signed with.' })); return; }
-        if (email.indexOf('@') < 1) { setState((s2) => ({ ...s2, signError: 'That email address does not look complete.' })); return; }
-        if (s.signPass.length < 8) { setState((s2) => ({ ...s2, signError: 'The password needs at least eight characters.' })); return; }
+        if (!name) { setState((s2) => ({ ...s2, signError: 'Indica o nome com que as tuas notas devem ser assinadas.' })); return; }
+        if (email.indexOf('@') < 1) { setState((s2) => ({ ...s2, signError: 'Esse endereço de email não parece estar completo.' })); return; }
+        if (s.signPass.length < 8) { setState((s2) => ({ ...s2, signError: 'A palavra-passe precisa de pelo menos oito caracteres.' })); return; }
         const password = s.signPass;
 
         if (s.signMode === 'new') {
@@ -744,7 +807,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
               // retry cleanly instead.
               pendingIntentRef.current = null;
               await cred.user.delete().catch(() => {});
-              setState((s2) => ({ ...s2, signError: 'We could not finish setting up your account. Please try again.' }));
+              setState((s2) => ({ ...s2, signError: 'Não conseguimos terminar de configurar a tua conta. Tenta de novo.' }));
             }
           })();
           return;
@@ -779,20 +842,20 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       addEditor: () => {
         const s = stateRef.current;
         const v = (s.editorDraft || '').trim().toLowerCase();
-        if (!v) { setState((s2) => ({ ...s2, editorError: 'Write the email address of the account first.' })); return; }
+        if (!v) { setState((s2) => ({ ...s2, editorError: 'Escreve primeiro o endereço de email da conta.' })); return; }
         (async () => {
           try {
             const found = await findUserByEmail(v);
-            if (!found) { setState((s2) => ({ ...s2, editorError: `No account here uses ${v}. They have to sign up before they can be made an editor.` })); return; }
-            if (found.role === 'editor') { setState((s2) => ({ ...s2, editorError: `${found.displayName || v} is already an editor.` })); return; }
-            if (found.uid === s.currentUser?.uid) { setState((s2) => ({ ...s2, editorError: 'You cannot change your own role here.' })); return; }
+            if (!found) { setState((s2) => ({ ...s2, editorError: `Nenhuma conta aqui usa ${v}. Têm de criar conta antes de poderem ser feitos editores.` })); return; }
+            if (found.role === 'editor') { setState((s2) => ({ ...s2, editorError: `${found.displayName || v} já é editor.` })); return; }
+            if (found.uid === s.currentUser?.uid) { setState((s2) => ({ ...s2, editorError: 'Não podes mudar o teu próprio cargo aqui.' })); return; }
             await setUserRole(found.uid, 'editor');
             setState((s2) => ({ ...s2, editorDraft: '', editorError: '' }));
-            flash(`${found.displayName || v} is now an editor.`);
+            flash(`${found.displayName || v} já é editor.`);
             refreshEditorsNow();
           } catch (e) {
             console.error('[users] promote failed', e);
-            setState((s2) => ({ ...s2, editorError: 'Could not update that account. Please try again.' }));
+            setState((s2) => ({ ...s2, editorError: 'Não foi possível atualizar essa conta. Tenta de novo.' }));
           }
         })();
       },
@@ -801,8 +864,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const acc = s.editors.find((x) => x.uid === uid);
         if (!acc) return;
         setUserRole(uid, 'reader')
-          .then(() => { flash(`${acc.displayName} is a reader again.`); refreshEditorsNow(); })
-          .catch((e) => { console.error('[users] demote failed', e); flash('Could not update that account. Please try again.'); });
+          .then(() => { flash(`${acc.displayName} voltou a ser leitor.`); refreshEditorsNow(); })
+          .catch((e) => { console.error('[users] demote failed', e); flash('Não foi possível atualizar essa conta. Tenta de novo.'); });
       },
 
       setFilter,
@@ -810,26 +873,26 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const list = s.f.tasteList || [];
         return { ...s, f: { ...s.f, tasteList: list.indexOf(taste) === -1 ? list.concat([taste]) : list.filter((x) => x !== taste) } };
       }),
-      clearFilters: () => setState((s) => ({ ...s, f: { q: '', nationality: 'All', meal: 'All', author: 'All', since: 'Any time', rating: 'Any', time: 'Any', difficulty: 'Any', sort: 'Highest rated', tasteList: [] } })),
+      clearFilters: () => setState((s) => ({ ...s, f: { q: '', nationality: 'Todas', meal: 'Todas', author: 'Todos', since: 'Qualquer altura', rating: 'Qualquer', time: 'Qualquer', difficulty: 'Qualquer', sort: 'Melhor avaliadas', tasteList: [] } })),
 
       incPortions: (id, base) => setState((s) => ({ ...s, portionsById: { ...s.portionsById, [id]: Math.min(24, (s.portionsById[id] || base) + 1) } })),
       decPortions: (id, base) => setState((s) => ({ ...s, portionsById: { ...s.portionsById, [id]: Math.max(1, (s.portionsById[id] || base) - 1) } })),
       setMyRating: (id, n) => {
         const s = stateRef.current;
-        if (!s.currentUser) { flash('Please sign in to rate this recipe.'); return; }
+        if (!s.currentUser) { flash('Inicia sessão para avaliar esta receita.'); return; }
         const uid = s.currentUser.uid;
         (async () => {
           try {
             await rateRecipe(id, uid, n);
             setState((s2) => ({ ...s2, myRatings: { ...s2.myRatings, [id]: n } }));
-            flash(`Rating saved — ${n} out of 5. No note needed.`);
+            flash(`Avaliação guardada — ${n} de 5. Não precisas de nota.`);
             // The recipe's own displayed rating/votes moved too (see
             // src/lib/ratingsRepo.ts's transaction) — refresh so it shows
             // without a reload, same convention as every other mutation.
             refreshRecipesNow();
           } catch (e) {
             console.error('[ratings] save failed', e);
-            flash('Could not save your rating. Please try again.');
+            flash('Não foi possível guardar a tua avaliação. Tenta de novo.');
           }
         })();
       },
@@ -841,11 +904,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           try {
             await clearRating(id, uid);
             setState((s2) => { const m = { ...s2.myRatings }; delete m[id]; return { ...s2, myRatings: m }; });
-            flash('Your rating has been removed.');
+            flash('A tua avaliação foi removida.');
             refreshRecipesNow();
           } catch (e) {
             console.error('[ratings] remove failed', e);
-            flash('Could not remove your rating. Please try again.');
+            flash('Não foi possível remover a tua avaliação. Tenta de novo.');
           }
         })();
       },
@@ -853,18 +916,18 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       postComment: (id) => {
         const s = stateRef.current;
         const t = s.commentDraft.trim();
-        if (!t) { flash('Write something first.'); return; }
-        if (!s.currentUser) { flash('Please sign in to add a note.'); return; }
+        if (!t) { flash('Escreve algo primeiro.'); return; }
+        if (!s.currentUser) { flash('Inicia sessão para adicionar uma nota.'); return; }
         const { uid, displayName } = s.currentUser;
         (async () => {
           try {
             await postCommentOp(id, uid, displayName, t);
             setState((s2) => ({ ...s2, commentDraft: '' }));
             loadCommentsForRecipe(id);
-            flash('Your note has been added.');
+            flash('A tua nota foi adicionada.');
           } catch (e) {
             console.error('[comments] post failed', e);
-            flash('Could not add your note. Please try again.');
+            flash('Não foi possível adicionar a tua nota. Tenta de novo.');
           }
         })();
       },
@@ -882,7 +945,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const s = stateRef.current;
         if (!s.currentUser) return;
         const t = (s.replyDrafts[commentKey] || '').trim();
-        if (!t) { flash('Write something first.'); return; }
+        if (!t) { flash('Escreve algo primeiro.'); return; }
         const recipeId = s.recipeId;
         const { uid, displayName } = s.currentUser;
         (async () => {
@@ -894,10 +957,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
               openReplies: { ...s2.openReplies, [commentKey]: false },
             }));
             loadCommentsForRecipe(recipeId);
-            flash('Your reply has been added.');
+            flash('A tua resposta foi adicionada.');
           } catch (e) {
             console.error('[comments] reply failed', e);
-            flash('Could not add your reply. Please try again.');
+            flash('Não foi possível adicionar a tua resposta. Tenta de novo.');
           }
         })();
       },
@@ -909,9 +972,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       setReportText: (v) => setState((s) => ({ ...s, reportText: v })),
       sendReport: (id) => {
         const s = stateRef.current;
-        if (!s.currentUser) { flash('Please sign in to send a report.'); return; }
+        if (!s.currentUser) { flash('Inicia sessão para enviar um reporte.'); return; }
         const r = s.recipes.find((x) => x.id === id);
-        const reason = s.reportText.trim() || 'No detail given.';
+        const reason = s.reportText.trim() || 'Sem detalhes indicados.';
         const kind = s.reportKind;
         const { uid, displayName } = s.currentUser;
         setState((s2) => ({ ...s2, reportOpen: false, reportText: '' }));
@@ -919,12 +982,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           try {
             await createReport(id, r?.title || '', uid, displayName, kind, reason);
             refreshReportsNow();
-            flash(kind === 'Should be taken down'
-              ? 'Takedown request sent to the editors.'
-              : 'Thank you — the editors will look at this correction.');
+            flash(kind === 'Devia ser retirada'
+              ? 'Pedido de remoção enviado aos editores.'
+              : 'Obrigado — os editores vão analisar esta correção.');
           } catch (e) {
             console.error('[reports] send failed', e);
-            flash('Could not send your report. Please try again.');
+            flash('Não foi possível enviar o teu reporte. Tenta de novo.');
           }
         })();
       },
@@ -937,10 +1000,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       removeIngredient: (i) => setState((s) => ({ ...s, form: { ...s.form, ingredients: s.form.ingredients.filter((_, j) => j !== i) } })),
       setStepText: (i, text) => setState((s) => { const a = s.form.steps.slice(); a[i] = { ...a[i], text }; return { ...s, form: { ...s.form, steps: a } }; }),
       removeStep: (i) => setState((s) => ({ ...s, form: { ...s.form, steps: s.form.steps.filter((_, j) => j !== i) } })),
-      addStep: () => setState((s) => ({ ...s, form: { ...s.form, steps: s.form.steps.concat([{ text: '', uses: [] }]) } })),
+      addStep: () => setState((s) => ({ ...s, form: { ...s.form, steps: s.form.steps.concat([{ id: newStepId(), text: '', uses: [] }]) } })),
       toggleStepPhoto: (i) => setState((s) => { const a = s.form.steps.slice(); a[i] = { ...a[i], photo: !a[i].photo, photoId: a[i].photoId || `step-${s.draftId}-${i + 1}` }; return { ...s, form: { ...s.form, steps: a } }; }),
       addStepUse: (i, ingredientName) => setState((s) => {
-        if (!ingredientName || ingredientName.indexOf('Add an ingredient') === 0) return s;
+        if (!ingredientName || ingredientName.indexOf('Adicionar um ingrediente') === 0) return s;
         const filledIng = s.form.ingredients.filter((x) => x.n.trim());
         const src = filledIng.find((x) => x.n === ingredientName) || { u: '', q: '', qb: false };
         const a = s.form.steps.slice();
@@ -959,8 +1022,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       nextStep: () => {
         const s = stateRef.current;
         const filledIng = s.form.ingredients.filter((i) => i.n.trim());
-        if (s.formStep === 1 && !s.form.title.trim()) { setState((s2) => ({ ...s2, formError: 'Please give the recipe a title before continuing.' })); return; }
-        if (s.formStep === 2 && !filledIng.length) { setState((s2) => ({ ...s2, formError: 'Please list at least one ingredient before continuing.' })); return; }
+        if (s.formStep === 1 && !s.form.title.trim()) { setState((s2) => ({ ...s2, formError: 'Dá um título à receita antes de continuar.' })); return; }
+        if (s.formStep === 2 && !filledIng.length) { setState((s2) => ({ ...s2, formError: 'Lista pelo menos um ingrediente antes de continuar.' })); return; }
         if (s.formStep === 2) {
           const stepsErr = stepsAndAmountsError(s.form);
           if (stepsErr) { setState((s2) => ({ ...s2, formError: stepsErr })); return; }
@@ -974,63 +1037,68 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const form = s.form;
         const filledIng = form.ingredients.filter((i) => i.n.trim());
         const steps = form.steps.filter((st) => st.text.trim());
-        if (!form.title.trim()) { setState((s2) => ({ ...s2, formStep: 1, formError: 'Please give the recipe a title.' })); return; }
-        if (!filledIng.length) { setState((s2) => ({ ...s2, formStep: 2, formError: 'Please list at least one ingredient.' })); return; }
+        if (!form.title.trim()) { setState((s2) => ({ ...s2, formStep: 1, formError: 'Dá um título à receita.' })); return; }
+        if (!filledIng.length) { setState((s2) => ({ ...s2, formStep: 2, formError: 'Lista pelo menos um ingrediente.' })); return; }
         const stepsErr = stepsAndAmountsError(form);
         if (stepsErr) { setState((s2) => ({ ...s2, formStep: 2, formError: stepsErr })); return; }
-        if (!s.currentUser) { flash('Please sign in to submit a recipe.'); return; }
+        if (!s.currentUser) { flash('Inicia sessão para submeter uma receita.'); return; }
         const assignedCount = filledIng.length - filledIng.map((i) => i.n).filter((n) => !steps.some((st) => st.uses.some((u) => u.n === n))).length;
         const title = form.title.trim();
-        const submitter = form.submitter.trim() || 'anonymous';
+        const submitter = form.submitter.trim() || 'anónimo';
         const content = contentFromFormFields(
           formFields(form, s),
-          `${filledIng.length} ingredients and ${steps.length} steps, with per-step amounts on ${assignedCount} of them. ${form.notes.trim() || 'No notes added.'}`,
-          form.author.trim() ? '' : 'Needs checking: no author named.',
+          `${filledIng.length} ingredientes e ${steps.length} passos, com quantidades por passo em ${assignedCount} deles. ${form.notes.trim() || 'Sem notas adicionadas.'}`,
+          form.author.trim() ? '' : 'Precisa de verificação: sem autor indicado.',
         );
         const owner = { uid: s.currentUser.uid, email: s.currentUser.email };
+        // The form is in amendment mode when it was opened from one of the
+        // owner's published recipes (editTarget.kind === 'amendment').
+        const t = s.editTarget;
+        const amendmentOf = t && t.kind === 'amendment' ? { targetRecipeId: t.id } : undefined;
         (async () => {
           try {
-            await createSubmission(owner, submitter, content);
-            setState((s2) => ({ ...s2, formDone: true, lastTitle: title, formError: '' }));
+            await createSubmission(owner, submitter, content, amendmentOf);
+            setState((s2) => ({ ...s2, formDone: true, lastTitle: title, formError: '', editTarget: null }));
             refreshSubmissionsNow();
           } catch (e) {
             console.error('[submissions] create failed', e);
-            setState((s2) => ({ ...s2, formError: 'Could not send your recipe. Please try again.' }));
+            setState((s2) => ({ ...s2, formError: 'Não foi possível enviar a tua receita. Tenta de novo.' }));
           }
         })();
         window.scrollTo(0, 0);
       },
       resetForm: () => {
         const name = me(stateRef.current).name;
-        setState((s) => ({ ...s, formDone: false, formStep: 1, formError: '', form: freshForm(name), draftId: `d${Date.now()}` }));
+        setState((s) => ({ ...s, formDone: false, formStep: 1, formError: '', editTarget: null, form: freshForm(name), draftId: `d${Date.now()}` }));
       },
       cancelEdit: () => {
         const t = stateRef.current.editTarget;
         setState((s) => ({ ...s, editTarget: null, formStep: 1, formError: '',
-          page: t && t.kind === 'recipe' ? 'recipe' : t && t.kind === 'mine' ? 'me' : 'admin',
-          recipeId: t && t.kind === 'recipe' ? t.id : s.recipeId }));
-        flash('Nothing was changed.');
+          page: t && (t.kind === 'recipe' || t.kind === 'amendment') ? 'recipe' : t && t.kind === 'mine' ? 'me' : 'admin',
+          recipeId: t && (t.kind === 'recipe' || t.kind === 'amendment') ? t.id : s.recipeId }));
+        flash('Nada foi alterado.');
         window.scrollTo(0, 0);
       },
       saveEdit: () => saveAmendment(false),
       saveEditAndPublish: () => saveAmendment(true),
       resubmitOwnSubmission,
+      startAmendment,
 
       setCircleDraft: (v) => setState((s) => ({ ...s, circleDraft: v, circleError: '' })),
       addCircleEmail: () => {
         const s = stateRef.current;
-        if (!s.currentUser) { setState((s2) => ({ ...s2, circleError: 'Please sign in first.' })); return; }
+        if (!s.currentUser) { setState((s2) => ({ ...s2, circleError: 'Inicia sessão primeiro.' })); return; }
         const v = (s.circleDraft || '').trim().toLowerCase();
-        if (!v || v.indexOf('@') < 1 || v.indexOf('.') < 0) { setState((s2) => ({ ...s2, circleError: 'Please write a full email address.' })); return; }
-        if (s.circle.indexOf(v) >= 0) { setState((s2) => ({ ...s2, circleError: `${v} is already on the list.` })); return; }
+        if (!v || v.indexOf('@') < 1 || v.indexOf('.') < 0) { setState((s2) => ({ ...s2, circleError: 'Escreve um endereço de email completo.' })); return; }
+        if (s.circle.indexOf(v) >= 0) { setState((s2) => ({ ...s2, circleError: `${v} já está na lista.` })); return; }
         const next = s.circle.concat([v]);
         setMyCircleEmails(s.currentUser.uid, next)
           .then(() => {
             setState((s2) => ({ ...s2, circle: next, circleDraft: '', circleError: '' }));
-            flash(`${v} can now see your inner-circle recipes.`);
+            flash(`${v} já pode ver as tuas receitas do círculo restrito.`);
             refreshRecipesNow();
           })
-          .catch(() => setState((s2) => ({ ...s2, circleError: 'Could not save that just now. Please try again.' })));
+          .catch(() => setState((s2) => ({ ...s2, circleError: 'Não foi possível guardar isso agora. Tenta de novo.' })));
       },
       removeCircleEmail: (email) => {
         const s = stateRef.current;
@@ -1039,21 +1107,21 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         setMyCircleEmails(s.currentUser.uid, next)
           .then(() => {
             setState((s2) => ({ ...s2, circle: next }));
-            flash(`${email} can no longer see your inner-circle recipes.`);
+            flash(`${email} já não pode ver as tuas receitas do círculo restrito.`);
             refreshRecipesNow();
           })
-          .catch(() => flash('Could not save that just now. Please try again.'));
+          .catch(() => flash('Não foi possível guardar isso agora. Tenta de novo.'));
       },
       discardOwnSubmission,
 
       setPantryQuery: (v) => setState((s) => ({ ...s, pantryQuery: v })),
       togglePantryOnly: () => setState((s) => ({ ...s, pantryOnlyComplete: !s.pantryOnlyComplete })),
-      clearPantry: () => { setState((s) => ({ ...s, pantry: [] })); flash('Cupboard emptied.'); },
+      clearPantry: () => { setState((s) => ({ ...s, pantry: [] })); flash('Despensa esvaziada.'); },
       togglePantryItem: (key) => setState((s) => ({ ...s, pantry: s.pantry.indexOf(key) >= 0 ? s.pantry.filter((x) => x !== key) : s.pantry.concat([key]) })),
       addToListFromCupboard: (id) => {
         const r = stateRef.current.recipes.find((x) => x.id === id);
         setState((s) => ({ ...s, selected: s.selected.indexOf(id) < 0 ? s.selected.concat([id]) : s.selected }));
-        if (r) flash(`${r.title} added to your shopping list.`);
+        if (r) flash(`${r.title} adicionada à tua lista de compras.`);
       },
 
       toggleTicked: (key) => setState((s) => ({ ...s, ticked: { ...s.ticked, [key]: !s.ticked[key] } })),
@@ -1075,24 +1143,24 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       dropRejected: (id) => decideSubmission(id, 'reject', 'rejected'),
       dismissTakedown: (id) => {
         const s = stateRef.current;
-        const closedBy = me(s).name || 'An editor';
+        const closedBy = me(s).name || 'Um editor';
         setState((s2) => ({ ...s2, takedowns: s2.takedowns.filter((x) => x.id !== id) }));
         dismissReport(id, closedBy)
-          .then(() => flash('Report closed with a reply. The recipe stays as it is.'))
-          .catch((e) => { console.error('[reports] dismiss failed', e); flash('Could not close that report. Please try again.'); refreshReportsNow(); });
+          .then(() => flash('Reporte encerrado com resposta. A receita mantém-se como está.'))
+          .catch((e) => { console.error('[reports] dismiss failed', e); flash('Não foi possível encerrar esse reporte. Tenta de novo.'); refreshReportsNow(); });
       },
       removeTakedownRecipe: (id, recipeId) => {
         const s = stateRef.current;
         const t = s.takedowns.find((x) => x.id === id);
-        const closedBy = me(s).name || 'An editor';
+        const closedBy = me(s).name || 'Um editor';
         setState((s2) => ({ ...s2, takedowns: s2.takedowns.filter((x) => x.id !== id) }));
         removeReportedRecipe(id, recipeId, closedBy)
-          .then(() => { if (t) flash(`“${t.title}” has been deleted from the archive.`); refreshRecipesNow(); })
-          .catch((e) => { console.error('[reports] recipe removal failed', e); flash('Could not delete that recipe. Please try again.'); refreshReportsNow(); });
+          .then(() => { if (t) flash(`“${t.title}” foi apagada do arquivo.`); refreshRecipesNow(); })
+          .catch((e) => { console.error('[reports] recipe removal failed', e); flash('Não foi possível apagar essa receita. Tenta de novo.'); refreshReportsNow(); });
       },
       fixTakedown: (recipeId, reportId) => {
         const r = stateRef.current.recipes.find((x) => x.id === recipeId);
-        if (!r) { flash('That recipe is no longer in the archive.'); return; }
+        if (!r) { flash('Essa receita já não está no arquivo.'); return; }
         loadIntoForm(r, 'recipe', reportId);
       },
 
@@ -1103,8 +1171,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       sendAsk: () => {
         const s = stateRef.current;
         const text = s.askText.trim();
-        if (text.length < 10) { setState((s2) => ({ ...s2, askError: 'Write a line or two so an editor can answer properly.' })); return; }
-        if (!s.currentUser) { setState((s2) => ({ ...s2, askError: 'Please sign in to send this.' })); return; }
+        if (text.length < 10) { setState((s2) => ({ ...s2, askError: 'Escreve uma ou duas linhas para um editor poder responder como deve ser.' })); return; }
+        if (!s.currentUser) { setState((s2) => ({ ...s2, askError: 'Inicia sessão para enviar isto.' })); return; }
         const subject = s.askSubject.trim() || text.split(/\s+/).slice(0, 6).join(' ');
         const kind = s.askKind;
         const { uid, displayName } = s.currentUser;
@@ -1113,10 +1181,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           try {
             await createAsk(uid, displayName, kind, subject, text);
             refreshAsksNow();
-            flash('Sent to the editors. The reply will appear on your page.');
+            flash('Enviada aos editores. A resposta vai aparecer na tua página.');
           } catch (e) {
             console.error('[asks] send failed', e);
-            flash('Could not send your question. Please try again.');
+            flash('Não foi possível enviar a tua pergunta. Tenta de novo.');
           }
         })();
       },
@@ -1132,26 +1200,26 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         if (!a) return;
         const draft = s.askReply[id] === undefined ? a.reply : s.askReply[id];
         const willPublish = s.askPublish[id] === undefined ? a.published : s.askPublish[id];
-        if (!draft.trim()) { flash('Write the reply first.'); return; }
-        const repliedBy = me(s).name || 'An editor';
+        if (!draft.trim()) { flash('Escreve a resposta primeiro.'); return; }
+        const repliedBy = me(s).name || 'Um editor';
         replyToAsk(id, repliedBy, draft.trim(), !!willPublish)
           .then(() => {
             refreshAsksNow();
-            flash(willPublish ? `Reply sent to ${a.by} and published on the questions page.` : `Reply sent to ${a.by}.`);
+            flash(willPublish ? `Resposta enviada a ${a.by} e publicada na página de perguntas.` : `Resposta enviada a ${a.by}.`);
           })
-          .catch((e) => { console.error('[asks] reply failed', e); flash('Could not send that reply. Please try again.'); });
+          .catch((e) => { console.error('[asks] reply failed', e); flash('Não foi possível enviar essa resposta. Tenta de novo.'); });
       },
       unpublishAdminAsk: (id) => {
         const a = stateRef.current.asks.find((x) => x.id === id);
         if (!a) return;
         setAskPublished(id, !a.published)
-          .then(() => { refreshAsksNow(); flash(a.published ? 'Taken off the questions page.' : 'Published on the questions page.'); })
-          .catch((e) => { console.error('[asks] publish toggle failed', e); flash('Could not update that. Please try again.'); });
+          .then(() => { refreshAsksNow(); flash(a.published ? 'Retirada da página de perguntas.' : 'Publicada na página de perguntas.'); })
+          .catch((e) => { console.error('[asks] publish toggle failed', e); flash('Não foi possível atualizar isso. Tenta de novo.'); });
       },
       closeAdminAsk: (id) => {
         closeAsk(id)
-          .then(() => { refreshAsksNow(); flash('Closed without a reply.'); })
-          .catch((e) => { console.error('[asks] close failed', e); flash('Could not close that. Please try again.'); });
+          .then(() => { refreshAsksNow(); flash('Encerrada sem resposta.'); })
+          .catch((e) => { console.error('[asks] close failed', e); flash('Não foi possível encerrar isso. Tenta de novo.'); });
       },
     };
   }, [flash, applyRecipesFor, applySubmissionsFor, applyReportsFor, applyAsksFor, applyEditorsFor]);
@@ -1190,7 +1258,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
             // before its own profile has loaded.
             circle: [], circleDraft: '', circleError: '',
           }));
-          actions.flash('Signed out. You can still search, read and print.');
+          actions.flash('Sessão terminada. Ainda podes pesquisar, ler e imprimir.');
         }
         return;
       }
@@ -1216,12 +1284,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           applyEditorsFor({ signedIn: true, role: cu.role, uid: cu.uid, email: cu.email });
           if (intent?.type === 'signup') {
             setState((s) => ({ ...s, pendingPage: '', page: intent.pendingPage || 'me' }));
-            actions.flash(`Account created. You are signed in as ${cu.displayName}.`);
+            actions.flash(`Conta criada. Sessão iniciada como ${cu.displayName}.`);
             window.scrollTo(0, 0);
           } else if (intent?.type === 'signin') {
             const dest: PageKey = intent.pendingPage || (cu.role === 'editor' ? 'admin' : 'me');
             setState((s) => ({ ...s, pendingPage: '', page: dest }));
-            actions.flash(`Signed in as ${cu.displayName} (${cu.role}).`);
+            actions.flash(`Sessão iniciada como ${cu.displayName} (${cu.role === 'editor' ? 'editor' : 'leitor'}).`);
             window.scrollTo(0, 0);
           }
           return;
@@ -1232,9 +1300,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         // out so the app doesn't sit in a signed-in-but-unknown-role
         // state, and say so plainly.
         if (intent) {
-          setState((s) => ({ ...s, signError: 'We could not load your account profile. Please try again, or contact an editor if this keeps happening.' }));
+          setState((s) => ({ ...s, signError: 'Não conseguimos carregar o perfil da tua conta. Tenta de novo, ou contacta um editor se isto continuar a acontecer.' }));
         }
-        actions.flash('We could not load your account profile. Please try signing in again.');
+        actions.flash('Não conseguimos carregar o perfil da tua conta. Tenta iniciar sessão de novo.');
         firebaseSignOut(auth).catch(() => {});
       });
     });

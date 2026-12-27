@@ -1,12 +1,17 @@
 import type { AppState, FormState } from '../types';
 import { INITIAL_PANTRY } from '../data/content';
+import { newStepId } from '../lib/recipeSteps';
 
 export function freshForm(submitter = ''): FormState {
   return {
-    title: '', author: '', submitter, source: '', nationality: '', meal: 'Main dish',
+    title: '', author: '', submitter, source: '', nationality: '', meal: 'Prato principal',
     tastes: [], portions: 4, time: 30, difficulty: 2, notes: '', access: 'public',
     ingredients: [{ q: '', u: '', n: '' }, { q: '', u: '', n: '' }, { q: '', u: '', n: '' }],
-    steps: [{ text: '', uses: [] }, { text: '', uses: [] }, { text: '', uses: [] }],
+    steps: [
+      { id: newStepId(), text: '', uses: [] },
+      { id: newStepId(), text: '', uses: [] },
+      { id: newStepId(), text: '', uses: [] },
+    ],
     photos: [],
   };
 }
@@ -37,7 +42,7 @@ export function initialAppState(): AppState {
     // src/lib/reportsRepo.ts, src/lib/asksRepo.ts, and the auth-driven
     // refresh in AppStateContext.tsx.
     takedowns: [],
-    f: { q: '', nationality: 'All', meal: 'All', author: 'All', since: 'Any time', rating: 'Any', time: 'Any', difficulty: 'Any', sort: 'Highest rated', tasteList: [] },
+    f: { q: '', nationality: 'Todas', meal: 'Todas', author: 'Todos', since: 'Qualquer altura', rating: 'Qualquer', time: 'Qualquer', difficulty: 'Qualquer', sort: 'Melhor avaliadas', tasteList: [] },
     circle: [], circleDraft: '', circleError: '',
     myRatings: {}, extraComments: {}, commentDraft: '', portionsById: {},
     commentReplies: {}, replyDrafts: {}, openReplies: {},
@@ -46,9 +51,9 @@ export function initialAppState(): AppState {
     rejected: [],
     queueReason: {}, queueNote: {},
     selected: [], ticked: {},
-    reportOpen: false, reportText: '', reportKind: 'Wrong ingredient',
+    reportOpen: false, reportText: '', reportKind: 'Ingrediente errado',
     asks: [], myAsks: [], publicAsks: [],
-    askKind: 'A question', askSubject: '', askText: '', askError: '', askReply: {}, askPublish: {},
+    askKind: 'Uma pergunta', askSubject: '', askText: '', askError: '', askReply: {}, askPublish: {},
     formStep: 1, formDone: false, formError: '',
     form: freshForm(),
     toast: '', lastTitle: '', openQ: 'q1',

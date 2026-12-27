@@ -16,7 +16,7 @@ export function HomePage() {
   const latest = vis.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 3);
   const indexItems = PAGES.concat(
     state.signedIn && state.role === 'editor'
-      ? [{ key: 'admin', label: 'Approval queue', n: '10', desc: 'For editors: approve or reject new recipes, and handle reader reports and takedown requests.' }]
+      ? [{ key: 'admin', label: 'Fila de aprovação', n: '10', desc: 'Para editores: aprova ou rejeita receitas novas, e trata os reportes de leitores e os pedidos de remoção.' }]
       : [],
   );
 
@@ -24,43 +24,43 @@ export function HomePage() {
     <>
       <HeroBanner
         height={340}
-        kicker="Family recipe archive"
+        kicker="Arquivo de receitas de família"
         title="Recipes for Posterity"
         titleSize={52}
         src={heroCollage}
-        alt="A collage of dishes from the archive"
+        alt="Uma colagem de pratos do arquivo"
       />
       <div className="page" style={{ maxWidth: 1180, position: 'relative' }}>
         <div style={{ display: 'flex', gap: 24, alignItems: 'baseline', paddingBottom: 7, fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', borderBottom: '1px solid var(--color-text)' }}>
-          <span>{vis.length} recipes in the archive</span>
+          <span>{vis.length} receitas no arquivo</span>
           <span style={{ marginLeft: 'auto' }}>{dateLabel('2026-08-14')}</span>
         </div>
 
         <div className="split-hero">
           <div>
             <h1 style={{ fontSize: 64, lineHeight: 1, letterSpacing: '-0.03em', margin: '0 0 22px', maxWidth: '18ch' }}>
-              A place to keep the recipes we actually cook.
+              Um lugar para guardar as receitas que realmente cozinhamos.
             </h1>
             <p style={{ fontSize: 19, lineHeight: 1.55, maxWidth: '54ch', margin: '0 0 16px' }}>
-              This website stores family and household recipes so they can be found again. Anyone can add a recipe. Anyone can search what has been added. Every submission is read by an editor before it appears, so the archive stays accurate.
+              Este site guarda receitas de família e da casa para que possam voltar a ser encontradas. Qualquer pessoa pode adicionar uma receita. Qualquer pessoa pode pesquisar o que já foi adicionado. Todas as submissões são lidas por um editor antes de aparecerem, para que o arquivo se mantenha rigoroso.
             </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-              <a className="btn btn-primary" href="#" onClick={(e) => { e.preventDefault(); actions.go('search'); }}>Find a recipe</a>
-              <a className="btn btn-secondary" href="#" onClick={(e) => { e.preventDefault(); actions.go('contribute'); }}>Add a recipe</a>
+              <a className="btn btn-primary" href="#" onClick={(e) => { e.preventDefault(); actions.go('search'); }}>Encontrar uma receita</a>
+              <a className="btn btn-secondary" href="#" onClick={(e) => { e.preventDefault(); actions.go('contribute'); }}>Adicionar uma receita</a>
             </div>
           </div>
           <div className="cutouts" style={{ display: 'flex', flexDirection: 'column', gap: 30, alignItems: 'flex-end', opacity: 0.75 }}>
             <div style={{ width: 286, height: 230, rotate: '-5deg', border: '7px solid #fffdf8', boxShadow: '0 8px 18px color-mix(in srgb, var(--color-text) 20%, transparent)' }}>
-              <ImageSlot id="cut-waffle" shape="rect" placeholder="Drop a waffle cut-out" src={waffleCutout} />
+              <ImageSlot id="cut-waffle" shape="rect" placeholder="Larga aqui um recorte de waffle" src={waffleCutout} />
             </div>
             <div style={{ width: 220, height: 220, rotate: '4deg', border: '7px solid #fffdf8', boxShadow: '0 8px 18px color-mix(in srgb, var(--color-text) 20%, transparent)' }}>
-              <ImageSlot id="cut-tomatoes" shape="rect" placeholder="Drop a tomato cut-out" src={tomatoesCutout} />
+              <ImageSlot id="cut-tomatoes" shape="rect" placeholder="Larga aqui um recorte de tomate" src={tomatoesCutout} />
             </div>
           </div>
         </div>
 
         <div style={{ padding: '52px 0 0' }}>
-          <h6 style={{ margin: '0 0 14px', color: 'var(--color-accent)' }}>What this website does</h6>
+          <h6 style={{ margin: '0 0 14px', color: 'var(--color-accent)' }}>O que este site faz</h6>
           <div className="grid-4" style={{ gap: '0 34px', borderTop: '1px solid var(--color-text)' }}>
             {PURPOSES.map((p) => (
               <div key={p.title} style={{ padding: '14px 0 16px' }}>
@@ -72,8 +72,8 @@ export function HomePage() {
         </div>
 
         <div style={{ padding: '64px 0 0' }}>
-          <h6 style={{ color: 'var(--color-accent)', margin: '0 0 10px' }}>How to use this website</h6>
-          <h2 style={{ fontSize: 34, margin: '0 0 36px' }}>Four steps, start to finish</h2>
+          <h6 style={{ color: 'var(--color-accent)', margin: '0 0 10px' }}>Como usar este site</h6>
+          <h2 style={{ fontSize: 34, margin: '0 0 36px' }}>Quatro passos, do início ao fim</h2>
           <div className="grid-4">
             {TUTORIAL.map((step) => (
               <div key={step.n}>
@@ -93,10 +93,10 @@ export function HomePage() {
 
         <div style={{ padding: '66px 0 0', display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.5fr)', gap: 64, alignItems: 'start' }}>
           <div>
-            <h6 style={{ color: 'var(--color-accent)', margin: '0 0 10px' }}>Contents</h6>
-            <h2 style={{ fontSize: 30, margin: '0 0 16px' }}>Where everything is</h2>
-            <p style={{ fontSize: 15, maxWidth: '32ch' }} className="text-muted">The same list is in the bar on the left, on every page. Five more pages are being built and are listed there too.</p>
-            <ImageSlot id="cut-cake" shape="rect" placeholder="Drop a cake cut-out" src={cakeCutout} style={{ width: 314, height: 283 }} />
+            <h6 style={{ color: 'var(--color-accent)', margin: '0 0 10px' }}>Índice</h6>
+            <h2 style={{ fontSize: 30, margin: '0 0 16px' }}>Onde está cada coisa</h2>
+            <p style={{ fontSize: 15, maxWidth: '32ch' }} className="text-muted">A mesma lista está na barra à esquerda, em todas as páginas. Há mais cinco páginas a ser construídas, também listadas ali.</p>
+            <ImageSlot id="cut-cake" shape="rect" placeholder="Larga aqui um recorte de bolo" src={cakeCutout} style={{ width: 314, height: 283 }} />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             {indexItems.map((row) => (
@@ -116,8 +116,8 @@ export function HomePage() {
 
         <div style={{ padding: '66px 0 0' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 18, marginBottom: 22 }}>
-            <h2 style={{ fontSize: 30, margin: 0 }}>Added most recently</h2>
-            <a className="btn btn-ghost" href="#" onClick={(e) => { e.preventDefault(); actions.go('search'); }}>See all {vis.length} →</a>
+            <h2 style={{ fontSize: 30, margin: 0 }}>Adicionadas mais recentemente</h2>
+            <a className="btn btn-ghost" href="#" onClick={(e) => { e.preventDefault(); actions.go('search'); }}>Ver todas as {vis.length} →</a>
           </div>
           <div className="grid-3">
             {latest.map((r) => (

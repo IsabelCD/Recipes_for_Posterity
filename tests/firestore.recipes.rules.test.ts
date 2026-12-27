@@ -224,12 +224,14 @@ describe('firestore.rules — /recipes/{recipeId} (Phase 1: read-only)', () => {
       }
       const bacalhau = await getDoc(doc(db, 'recipes', 'bacalhau'));
       expect(bacalhau.exists()).toBe(true);
-      const steps = bacalhau.data()?.steps as { text: string; uses: unknown[]; photoSlotId?: string }[];
+      const steps = bacalhau.data()?.steps as { id: string; text: string; uses: unknown[]; photoSlotId?: string }[];
       expect(Array.isArray(steps)).toBe(true);
       expect(steps.length).toBeGreaterThan(0);
       // Each step is a map with its own `uses` array — never a bare array
       // of arrays, which Standard edition rejects.
       steps.forEach((s) => {
+        expect(typeof s.id).toBe('string');
+        expect(s.id).not.toBe('');
         expect(typeof s.text).toBe('string');
         expect(Array.isArray(s.uses)).toBe(true);
       });

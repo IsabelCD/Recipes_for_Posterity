@@ -8,7 +8,7 @@ export function stars(n: number): string {
 
 export function dateLabel(iso: string): string {
   const d = new Date(iso + 'T12:00:00');
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  return d.toLocaleDateString('pt-PT', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
 export function timeText(m: number): string {
@@ -23,9 +23,9 @@ export function fmt(n: number): string {
 }
 
 const MEAL_ICONS: Record<string, string> = {
-  Breakfast: 'ph-coffee', Starter: 'ph-bowl-food', 'Main dish': 'ph-cooking-pot',
-  'Side dish': 'ph-carrot', Dessert: 'ph-cake', Baking: 'ph-bread', Snack: 'ph-cookie',
-  Drink: 'ph-wine',
+  'Pequeno-almoço': 'ph-coffee', Entrada: 'ph-bowl-food', 'Prato principal': 'ph-cooking-pot',
+  Acompanhamento: 'ph-carrot', Sobremesa: 'ph-cake', Pastelaria: 'ph-bread', Lanche: 'ph-cookie',
+  Bebida: 'ph-wine',
 };
 
 export function mealIcon(meal: string): string {
@@ -66,7 +66,7 @@ export function isBasic(name: string): boolean {
 }
 
 export function accessWords(a: Access): string {
-  return a === 'owner' ? 'Only me' : a === 'circle' ? 'My inner circle' : 'Everyone';
+  return a === 'owner' ? 'Só eu' : a === 'circle' ? 'O meu círculo restrito' : 'Todos';
 }
 
 // A plain-text version of a recipe (title, ingredients, method), handed
@@ -79,7 +79,7 @@ export function accessWords(a: Access): string {
 // pointing Google at a page it could only see empty.
 export function translateUrl(r: Recipe): string {
   const ingredientLines = r.ingredients.map((i) => (i.qb ? `q.b. ${i.n}` : `${i.q}${i.u ? ` ${i.u}` : ''} ${i.n}`.trim()));
-  const stepLines = r.steps.map((text, i) => `${i + 1}. ${text}`);
+  const stepLines = r.steps.map((st, i) => `${i + 1}. ${st.text}`);
   const text = [r.title, '', 'Ingredients:', ...ingredientLines, '', 'Method:', ...stepLines].join('\n');
   return `https://translate.google.com/?sl=en&tl=pt&text=${encodeURIComponent(text)}&op=translate`;
 }

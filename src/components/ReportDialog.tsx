@@ -9,12 +9,12 @@ export function ReportDialog({ recipeId }: { recipeId: string }) {
   return (
     <div className="dialog-backdrop print-hide">
       <div className="dialog">
-        <div className="dialog-title">Report a problem with this recipe</div>
+        <div className="dialog-title">Reportar um problema com esta receita</div>
         <p className="dialog-body" style={{ margin: 0 }}>
-          Editors read every report and reply either way. Small corrections are usually made within a few days; nothing is deleted automatically.
+          Os editores leem todos os reportes e respondem de uma forma ou de outra. As pequenas correções são normalmente feitas em poucos dias; nada é apagado automaticamente.
         </p>
         <div className="field">
-          <label>What is wrong?</label>
+          <label>O que está errado?</label>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             {REPORT_KINDS.map((k) => (
               <label key={k.label} className="radio" style={{ display: 'flex', gap: 10, alignItems: 'baseline', padding: '6px 0', cursor: 'pointer' }}>
@@ -28,7 +28,7 @@ export function ReportDialog({ recipeId }: { recipeId: string }) {
           </div>
         </div>
         <div className="field">
-          <label>{state.reportKind === 'Should be taken down' ? 'Why should it come down?' : 'What should it say instead?'}</label>
+          <label>{state.reportKind === 'Devia ser retirada' ? 'Porque devia ser retirada?' : 'O que devia dizer em vez disso?'}</label>
           <textarea
             className="input"
             value={state.reportText}
@@ -37,8 +37,8 @@ export function ReportDialog({ recipeId }: { recipeId: string }) {
           />
         </div>
         <div className="dialog-actions">
-          <button className="btn btn-secondary" onClick={actions.closeReport}>Cancel</button>
-          <button className="btn btn-primary" onClick={() => actions.sendReport(recipeId)}>Send to the editors</button>
+          <button className="btn btn-secondary" onClick={actions.closeReport}>Cancelar</button>
+          <button className="btn btn-primary" onClick={() => actions.sendReport(recipeId)}>Enviar aos editores</button>
         </div>
       </div>
     </div>

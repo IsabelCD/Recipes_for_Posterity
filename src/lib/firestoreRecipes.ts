@@ -1,25 +1,23 @@
 // The Firestore-shaped recipe document, and the two pure mapping
-// functions that convert to/from the app's existing `Recipe` type
-// (src/types.ts). No page or selector needs to know this shape exists —
-// everything downstream of `toAppRecipe` still sees the same
-// steps[]/uses[][]/stepPhotos[] the UI was already built against.
+// functions that convert to/from the app's `Recipe` type (src/types.ts).
 //
-// Why the shape differs from `Recipe`: Firestore Standard edition does
-// not support an array whose elements are themselves arrays (Recipe.uses
-// is `Ingredient[][]`, one array of "amounts used" per step, which is
-// exactly that). An array of *maps*, each map holding its own array, is
-// fine — so each step becomes one map carrying its own `uses` list
-// alongside its text and (optional) photo slot id, instead of three
-// parallel top-level arrays that only line up by index.
+// Steps are stored as an array of *maps*, each carrying its own `uses`
+// list: Firestore Standard edition does not support an array whose
+// elements are themselves arrays, so a step's "amounts used" can't be a
+// top-level `Ingredient[][]`. The app's `RecipeStep` has the same shape;
+// the only difference is that a stored step may predate step ids, which
+// `toAppRecipe` fills in (src/lib/recipeSteps.ts).
 import type { Access, Ingredient, Recipe, RecipeComment } from '../types';
+import { normalizeStoredSteps } from './recipeSteps';
 
 export interface FirestoreRecipeStep {
+  // Absent on steps stored before ids existed.
+  id?: string;
   text: string;
   uses: Ingredient[];
-  // Was `stepPhotos[i]`. Omitted entirely when there's no photo for this
-  // step, rather than stored as '' — Firestore has no reason to carry an
-  // empty placeholder field, and `toAppRecipe` reintroduces the '' for
-  // the UI, which already treats falsy stepPhotos entries as "no photo".
+  // Omitted entirely when there's no photo for this step, rather than
+  // stored as '' — Firestore has no reason to carry an empty placeholder
+  // field.
   photoSlotId?: string;
 }
 
@@ -84,9 +82,7 @@ export function toAppRecipe(id: string, data: FirestoreRecipeData): Recipe {
     blurb: data.blurb,
     notes: data.notes,
     ingredients: data.ingredients,
-    steps: data.steps.map((s) => s.text),
-    uses: data.steps.map((s) => s.uses),
-    stepPhotos: data.steps.map((s) => s.photoSlotId ?? ''),
+    steps: normalizeStoredSteps(data.steps),
     comments: data.comments,
     access: data.access,
     ownerUid: data.ownerUid,
@@ -102,14 +98,12 @@ export function toAppRecipe(id: string, data: FirestoreRecipeData): Recipe {
 // to convert the existing src/data/recipes.ts array. `undefined` fields
 // (Firestore rejects those, unlike missing keys) are all guarded out below.
 export function toFirestoreRecipeData(recipe: Recipe): FirestoreRecipeData {
-  const steps: FirestoreRecipeStep[] = recipe.steps.map((text, i) => {
-    const photoSlotId = recipe.stepPhotos?.[i];
-    return {
-      text,
-      uses: recipe.uses[i] ?? [],
-      ...(photoSlotId ? { photoSlotId } : {}),
-    };
-  });
+  const steps: FirestoreRecipeStep[] = recipe.steps.map((s) => ({
+    id: s.id,
+    text: s.text,
+    uses: s.uses,
+    ...(s.photoSlotId ? { photoSlotId: s.photoSlotId } : {}),
+  }));
   return {
     title: recipe.title,
     author: recipe.author,

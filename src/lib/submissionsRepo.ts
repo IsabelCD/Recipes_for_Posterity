@@ -10,12 +10,23 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import type { FirestoreRecipeStep } from './firestoreRecipes';
-import type { Access, Ingredient, PendingSubmission, RejectedSubmission, Submission, SubmissionStatus } from '../types';
+import { assertUniqueStepIds, normalizeStoredSteps } from './recipeSteps';
+import type { RecipeAmendment } from './recipesRepo';
+import type {
+  Access, Ingredient, PendingSubmission, RecipeStep, RejectedSubmission, Submission, SubmissionKind,
+  SubmissionStatus,
+} from '../types';
 
 const SUBMISSIONS_COLLECTION = 'submissions';
 const RECIPES_COLLECTION = 'recipes';
 
 interface FirestoreSubmissionData {
+  // Both absent on submissions written before amendments existed — read as
+  // kind 'new', no target. New writes always set both; 'amendment' targets
+  // an existing published recipe owned by `ownerUid` (enforced by
+  // firestore.rules) and is applied to that same recipe id on approval.
+  kind?: SubmissionKind;
+  targetRecipeId?: string | null;
   ownerUid: string;
   ownerEmail: string;
   submitter: string;
@@ -54,30 +65,19 @@ export interface SubmissionContent {
   summary: string; flag: string;
 }
 
-// Three parallel arrays (steps/uses/stepPhotos — the shape the contribute
-// form and the old mock PendingSubmission both use) converted into the
-// array-of-maps shape Firestore needs, same convention as
-// firestoreRecipes.ts's toFirestoreRecipeData.
-export function stepsToFirestore(steps: string[], uses: Ingredient[][], stepPhotos: string[]): FirestoreRecipeStep[] {
-  return steps.map((text, i) => {
-    const photoSlotId = stepPhotos[i];
-    return { text, uses: uses[i] ?? [], ...(photoSlotId ? { photoSlotId } : {}) };
-  });
-}
-
 // The contribute form's `formFields()` output, converted into a
 // FirestoreSubmissionData content patch.
 export function contentFromFormFields(v: {
   title: string; author: string; nationality: string; meal: string;
   tastes: string[]; time: number; difficulty: number; portions: number; source: string;
-  notes: string; access: Access; ingredients: Ingredient[]; steps: string[]; uses: Ingredient[][];
-  stepPhotos: string[]; photos: string[];
+  notes: string; access: Access; ingredients: Ingredient[]; steps: RecipeStep[]; photos: string[];
 }, summary: string, flag: string): SubmissionContent {
+  assertUniqueStepIds(v.steps);
   return {
     title: v.title, author: v.author, nationality: v.nationality, meal: v.meal,
     tastes: v.tastes, time: v.time, difficulty: v.difficulty, portions: v.portions, source: v.source,
     notes: v.notes, access: v.access, ingredients: v.ingredients,
-    steps: stepsToFirestore(v.steps, v.uses, v.stepPhotos),
+    steps: v.steps,
     photos: v.photos, summary, flag,
   };
 }
@@ -91,14 +91,13 @@ function toDateString(ts: Timestamp | null | undefined): string {
 // canned string like the old mock's 'Submitted 2 days ago'.
 function toPendingSubmission(id: string, data: FirestoreSubmissionData): PendingSubmission {
   return {
-    id, title: data.title, author: data.author, submitter: data.submitter,
+    id, kind: data.kind ?? 'new', ...(data.targetRecipeId ? { targetRecipeId: data.targetRecipeId } : {}),
+    title: data.title, author: data.author, submitter: data.submitter,
     nationality: data.nationality, meal: data.meal, tastes: data.tastes,
     time: data.time, difficulty: data.difficulty, portions: data.portions, source: data.source,
     wait: waitLabel(data.createdAt), summary: data.summary, flag: data.flag,
     ingredients: data.ingredients,
-    steps: data.steps.map((s) => s.text),
-    uses: data.steps.map((s) => s.uses),
-    stepPhotos: data.steps.map((s) => s.photoSlotId ?? ''),
+    steps: normalizeStoredSteps(data.steps),
     access: data.access, ownerUid: data.ownerUid, ownerEmail: data.ownerEmail, notes: data.notes,
     photos: data.photos,
   };
@@ -124,20 +123,27 @@ function toSubmission(id: string, data: FirestoreSubmissionData): Submission {
 // "Submitted 3 days ago" — computed from the real createdAt timestamp
 // instead of the old mock's hardcoded string.
 export function waitLabel(ts: Timestamp | null | undefined): string {
-  if (!(ts instanceof Timestamp)) return 'Just submitted';
+  if (!(ts instanceof Timestamp)) return 'Acabada de submeter';
   const days = Math.floor((Date.now() - ts.toDate().getTime()) / 86400000);
   if (days <= 0) {
     const hours = Math.floor((Date.now() - ts.toDate().getTime()) / 3600000);
-    return hours <= 0 ? 'Submitted moments ago' : `Submitted ${hours} hour${hours === 1 ? '' : 's'} ago`;
+    return hours <= 0 ? 'Submetida há instantes' : `Submetida há ${hours} hora${hours === 1 ? '' : 's'}`;
   }
-  return `Submitted ${days} day${days === 1 ? '' : 's'} ago`;
+  return `Submetida há ${days} dia${days === 1 ? '' : 's'}`;
 }
 
 // ── reader: own submissions ──
 
-export async function createSubmission(owner: { uid: string; email: string }, submitter: string, content: SubmissionContent): Promise<void> {
+// With `amendmentOf` this is a proposed change to that published recipe
+// (kind 'amendment'); without, a new recipe. Either way nothing about a live
+// recipe changes until an editor approves.
+export async function createSubmission(
+  owner: { uid: string; email: string }, submitter: string, content: SubmissionContent,
+  amendmentOf?: { targetRecipeId: string },
+): Promise<void> {
   const ref = doc(collection(db, SUBMISSIONS_COLLECTION));
   const data: FirestoreSubmissionData = {
+    kind: amendmentOf ? 'amendment' : 'new', targetRecipeId: amendmentOf ? amendmentOf.targetRecipeId : null,
     ownerUid: owner.uid, ownerEmail: owner.email, submitter, status: 'pending',
     ...content,
     reason: '', note: '', decidedBy: '', decidedAt: null,
@@ -211,11 +217,24 @@ export interface PublishSource {
 // as one transaction so nothing can half-succeed. Firestore rules check
 // each half independently (recipes/create and submissions/delete), both
 // gated to editors — see firestore.rules.
+//
+// Only for kind 'new'. An amendment is applied to its existing recipe by
+// applyAmendment() below; this function refuses one outright (checked
+// against the stored document, not just the caller's copy), because the
+// create path would mint a second recipe id for it.
+//
+// Known gap, deliberately not fixed here: `circleEmails: []` below means a
+// recipe published with access 'circle' has an empty circle until its owner
+// next edits their inner circle. Tracked separately — see the README.
 export async function publishSubmission(p: PublishSource): Promise<void> {
+  assertUniqueStepIds(p.steps);
   await runTransaction(db, async (tx) => {
     const subRef = doc(db, SUBMISSIONS_COLLECTION, p.id);
     const subSnap = await tx.get(subRef);
     if (!subSnap.exists()) throw new Error('This submission no longer exists — it may have just been published or discarded.');
+    if (((subSnap.data() as FirestoreSubmissionData).kind ?? 'new') === 'amendment') {
+      throw new Error('This submission is an amendment to an existing recipe — apply it with applyAmendment, never publish it as a new recipe.');
+    }
     const recipeRef = doc(collection(db, RECIPES_COLLECTION));
     tx.set(recipeRef, {
       title: p.title, author: p.author, submitter: p.submitter, nationality: p.nationality, meal: p.meal,
@@ -225,6 +244,42 @@ export async function publishSubmission(p: PublishSource): Promise<void> {
       notes: p.notes, ingredients: p.ingredients, steps: p.steps, photos: p.photos, comments: [],
       access: p.access, ownerUid: p.ownerUid, ownerEmail: p.ownerEmail, circleEmails: [],
     });
+    tx.delete(subRef);
+  });
+}
+
+// What an approved amendment writes onto the existing recipe: exactly the
+// content fields an editor's own amend can move (RecipeAmendment), minus
+// `submitter`, which an amendment never changes.
+export type AmendmentContent = Omit<RecipeAmendment, 'submitter'>;
+
+// Approving an amendment: update the EXISTING recipes/{targetRecipeId} and
+// remove the amendment submission, as one transaction. Never creates a
+// recipe. Aborts — writing nothing — unless the stored submission really is
+// an amendment for this recipe and the recipe is still there and still
+// owned by the submitter (it can be gone: an editor may have taken it down
+// while the amendment waited). Firestore rules check each half
+// independently (a recipe content amend and a submissions delete, both
+// editor-only) and cannot tie them together; this transaction is what does.
+export async function applyAmendment(
+  submissionId: string, targetRecipeId: string, content: AmendmentContent,
+): Promise<void> {
+  assertUniqueStepIds(content.steps);
+  await runTransaction(db, async (tx) => {
+    const subRef = doc(db, SUBMISSIONS_COLLECTION, submissionId);
+    const recipeRef = doc(db, RECIPES_COLLECTION, targetRecipeId);
+    const subSnap = await tx.get(subRef);
+    const recipeSnap = await tx.get(recipeRef);
+    if (!subSnap.exists()) throw new Error('This amendment no longer exists — it may have just been applied or discarded.');
+    const sub = subSnap.data() as FirestoreSubmissionData;
+    if (sub.kind !== 'amendment' || sub.targetRecipeId !== targetRecipeId) {
+      throw new Error('This submission is not an amendment to that recipe.');
+    }
+    if (!recipeSnap.exists()) throw new Error('The recipe this amendment targets no longer exists.');
+    if ((recipeSnap.data() as { ownerUid?: string | null }).ownerUid !== sub.ownerUid) {
+      throw new Error('The recipe this amendment targets does not belong to its author.');
+    }
+    tx.update(recipeRef, { ...content });
     tx.delete(subRef);
   });
 }

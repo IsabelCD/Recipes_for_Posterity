@@ -23,12 +23,12 @@ export function Sidebar() {
         Recipes for Posterity
       </a>
       <div style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--color-accent)', marginTop: 6 }}>
-        Family recipe archive
+        Arquivo de receitas de família
       </div>
       <div style={{ height: 1, background: 'var(--color-text)', margin: '10px 0 26px' }} />
 
       <div style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'color-mix(in srgb, var(--color-text) 55%, transparent)', marginBottom: 10 }}>
-        Pages
+        Páginas
       </div>
       <div className="sidebar-nav" style={{ display: 'flex', flexDirection: 'column', gap: 1, marginBottom: 30 }}>
         {PAGES.map((p) => {
@@ -56,7 +56,7 @@ export function Sidebar() {
       {state.signedIn && state.role === 'editor' && (
         <div className="sidebar-editor-nav">
           <div style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'color-mix(in srgb, var(--color-text) 55%, transparent)', marginBottom: 10 }}>
-            For editors
+            Para editores
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 1, marginBottom: 30 }}>
             <a
@@ -69,7 +69,7 @@ export function Sidebar() {
                 color: state.page === 'admin' ? 'var(--color-bg)' : 'inherit',
               }}
             >
-              <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 16 }}>Approval queue</span>
+              <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 16 }}>Fila de aprovação</span>
               {state.page === 'admin' ? (
                 <span style={{ marginLeft: 'auto', fontSize: 12 }}>{state.pending.length}</span>
               ) : (
@@ -84,24 +84,24 @@ export function Sidebar() {
         {state.signedIn ? (
           <>
             <div style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'color-mix(in srgb, var(--color-text) 55%, transparent)', marginBottom: 5 }}>
-              Signed in
+              Sessão iniciada
             </div>
             <div style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 17, lineHeight: 1.15 }}>{person.name}</div>
             <div style={{ fontSize: 13, marginBottom: 9 }} className="text-muted">
-              {state.role === 'editor' ? 'Editor · publishes and replies' : 'Reader · rates, notes and submits'}
+              {state.role === 'editor' ? 'Editor · publica e responde' : 'Leitor · avalia, anota e submete'}
             </div>
-            <button className="btn btn-ghost" onClick={actions.signOut} style={{ paddingLeft: 0, fontSize: 14 }}>Sign out</button>
+            <button className="btn btn-ghost" onClick={actions.signOut} style={{ paddingLeft: 0, fontSize: 14 }}>Terminar sessão</button>
           </>
         ) : (
           <>
             <div style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'color-mix(in srgb, var(--color-text) 55%, transparent)', marginBottom: 5 }}>
-              Not signed in
+              Sessão não iniciada
             </div>
             <p style={{ fontSize: 13, lineHeight: 1.45, margin: '0 0 9px' }} className="text-muted">
-              Searching, reading, printing and the shopping list all work without an account.
+              Pesquisar, ler, imprimir e a lista de compras funcionam todos sem conta.
             </p>
             <a className="btn btn-secondary" href="#" onClick={(e) => { e.preventDefault(); actions.go('signin'); }} style={{ width: '100%', justifyContent: 'center' }}>
-              Sign in
+              Iniciar sessão
             </a>
           </>
         )}

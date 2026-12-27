@@ -6,6 +6,7 @@
 import { collection, doc, getDoc, getDocs, query, updateDoc, where } from 'firebase/firestore';
 import { db } from './firebase';
 import { toAppRecipe, type FirestoreRecipeData, type FirestoreRecipeStep } from './firestoreRecipes';
+import { assertUniqueStepIds } from './recipeSteps';
 import type { Access, Ingredient, Recipe, Role } from '../types';
 
 const RECIPES_COLLECTION = 'recipes';
@@ -93,5 +94,6 @@ export interface RecipeAmendment {
 // recipe" from a report, or "Save the new version" from a recipe page,
 // actually persists now instead of only updating local state.
 export async function amendRecipe(id: string, content: RecipeAmendment): Promise<void> {
+  assertUniqueStepIds(content.steps);
   await updateDoc(doc(db, RECIPES_COLLECTION, id), { ...content });
 }

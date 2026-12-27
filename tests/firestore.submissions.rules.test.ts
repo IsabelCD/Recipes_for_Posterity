@@ -46,7 +46,7 @@ function submissionDoc(overrides: Record<string, unknown> = {}) {
     tastes: ['Umami'], time: 40, difficulty: 1, portions: 6, source: '',
     notes: '', access: 'public',
     ingredients: [{ q: 750, u: 'g', n: 'potatoes' }],
-    steps: [{ text: 'Boil the potatoes.', uses: [{ q: 750, u: 'g', n: 'potatoes' }] }],
+    steps: [{ id: 'step-1', text: 'Boil the potatoes.', uses: [{ q: 750, u: 'g', n: 'potatoes' }] }],
     photos: [], summary: '1 ingredient and 1 step.', flag: '',
     reason: '', note: '', decidedBy: '', decidedAt: null,
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
@@ -93,6 +93,13 @@ describe('firestore.rules — /submissions/{submissionId} (Phase 2: submissions 
   test('a reader can create only a submission belonging to their own UID', async () => {
     const db = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL }).firestore();
     await assertSucceeds(setDoc(doc(db, 'submissions', 'sub1'), submissionDoc()));
+  });
+
+  test('a step stored before step ids existed (no id) is still accepted', async () => {
+    const db = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL }).firestore();
+    await assertSucceeds(setDoc(doc(db, 'submissions', 'sub1'), submissionDoc({
+      steps: [{ text: 'Boil the potatoes.', uses: [] }],
+    })));
   });
 
   test('a reader cannot create a submission with no steps', async () => {

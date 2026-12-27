@@ -1,10 +1,16 @@
-import type { Me, Recipe } from '../types';
+import type { Ingredient, Me, Recipe } from '../types';
+
+// The seed literals below are written in the prototype's original shape —
+// parallel `steps` / `uses` arrays — which is easier to read and edit by
+// hand than a list of step objects. `RECIPES` (further down) converts them
+// to the app's `Recipe`, with step ids s1…sN.
+type SeedRecipe = Omit<Recipe, 'steps'> & { steps: string[]; uses: Ingredient[][] };
 
 // Seed recipe data, ported from the Claude Design prototype's mock dataset
 // (design-reference/Common Table.dc.html) as closely as possible.
-export const RECIPES: Recipe[] = [
+const SEED_RECIPES: SeedRecipe[] = [
   { id: 'bacalhau', title: 'Bacalhau à Brás', author: 'Maria Fontes', submitter: 'Ana Ribeiro',
-    nationality: 'Portuguese', meal: 'Main dish', tastes: ['Gluten-free', 'Dairy-free'], time: 45, difficulty: 3,
+    nationality: 'Portuguesa', meal: 'Prato principal', tastes: ['Sem glúten', 'Sem lacticínios'], time: 45, difficulty: 3,
     rating: 4.6, votes: 128, date: '2026-05-12', portions: 4, source: 'https://example.org/bras',
     blurb: 'Salt cod, matchstick potatoes and egg, stirred together off the heat so it stays loose.',
     notes: 'Take the pan off the heat while the egg still looks underdone.',
@@ -18,7 +24,7 @@ export const RECIPES: Recipe[] = [
     comments: [{ by: 'Tomás L.', when: '3 weeks ago', text: 'Off the heat is the whole recipe. My first two attempts were scrambled eggs with fish in them.', rating: 5 },
       { by: 'Bea', when: '1 month ago', text: 'Used shop-bought straw potatoes when short of time. Not the same, still good.', rating: 4 }] },
   { id: 'kimchi', title: 'Kimchi Jjigae', author: 'Sun-hee Park', submitter: 'Sun-hee Park',
-    nationality: 'Korean', meal: 'Main dish', tastes: ['Spicy', 'One-pot'], time: 35, difficulty: 2,
+    nationality: 'Coreana', meal: 'Prato principal', tastes: ['Picante', 'Num só tacho'], time: 35, difficulty: 2,
     rating: 4.8, votes: 214, date: '2026-06-02', portions: 2, source: '',
     blurb: 'A stew for kimchi that has gone properly sour. The older the kimchi, the better the stew.',
     notes: 'Fresh kimchi will not work. If yours is young, leave the jar out of the fridge for two days.',
@@ -30,7 +36,7 @@ export const RECIPES: Recipe[] = [
     uses: [[{ q: 200, u: 'g', n: 'pork belly' }], [{ q: 300, u: 'g', n: 'kimchi' }], [{ q: 1, u: 'tbsp', n: 'gochugaru' }, { q: 1, u: 'tbsp', n: 'doenjang' }, { q: 500, u: 'ml', n: 'water' }], [{ q: 300, u: 'g', n: 'tofu' }, { q: 2, u: '', n: 'spring onions' }]],
     comments: [{ by: 'Ana Ribeiro', when: '2 weeks ago', text: 'Made it with bacon because that is what I had. Saltier, so I left out the doenjang.', rating: 5 }] },
   { id: 'santiago', title: 'Tarta de Santiago', author: 'Concha Vilar', submitter: 'Diogo Neves',
-    nationality: 'Spanish', meal: 'Dessert', tastes: ['Gluten-free', 'Vegetarian'], time: 60, difficulty: 2,
+    nationality: 'Espanhola', meal: 'Sobremesa', tastes: ['Sem glúten', 'Vegetariano'], time: 60, difficulty: 2,
     rating: 4.4, votes: 76, date: '2026-03-28', portions: 8, source: 'https://example.org/santiago',
     blurb: 'A flourless almond cake from Galicia. Four ingredients, one bowl, icing sugar on top.',
     notes: 'Keeps for three days under a cloth and is still moist.',
@@ -42,7 +48,7 @@ export const RECIPES: Recipe[] = [
     uses: [[{ q: 4, u: '', n: 'eggs' }, { q: 250, u: 'g', n: 'caster sugar' }], [{ q: 250, u: 'g', n: 'ground almonds' }, { q: 1, u: '', n: 'lemon, zested' }, { q: 0, u: '', n: 'cinnamon', qb: true }], [], [{ q: 0, u: '', n: 'icing sugar, to dust', qb: true }]],
     comments: [] },
   { id: 'ful', title: 'Ful Medames', author: 'Nadia Hafez', submitter: 'Nadia Hafez',
-    nationality: 'Egyptian', meal: 'Breakfast', tastes: ['Vegan', 'High-protein'], time: 20, difficulty: 1,
+    nationality: 'Egípcia', meal: 'Pequeno-almoço', tastes: ['Vegan', 'Rico em proteína'], time: 20, difficulty: 1,
     rating: 4.5, votes: 61, date: '2026-04-16', portions: 2, source: '',
     blurb: 'Breakfast beans crushed rough with garlic and lemon. Twenty minutes from tin to table.',
     notes: 'Crush only half the beans. The contrast is the point.',
@@ -53,7 +59,7 @@ export const RECIPES: Recipe[] = [
     uses: [[{ q: 400, u: 'g', n: 'fava beans' }, { q: 2, u: 'cloves', n: 'garlic' }, { q: 1, u: 'tsp', n: 'cumin' }], [], [{ q: 2, u: 'tbsp', n: 'tahini' }, { q: 1, u: '', n: 'lemon, juiced' }, { q: 1, u: '', n: 'tomato' }, { q: 2, u: 'tbsp', n: 'olive oil' }]],
     comments: [{ by: 'Marek', when: '5 days ago', text: 'Added a chopped green chilli. Breakfast improved considerably.', rating: 5 }] },
   { id: 'panzanella', title: 'Panzanella', author: 'Elena Bruni', submitter: 'Ana Ribeiro',
-    nationality: 'Italian', meal: 'Side dish', tastes: ['Vegan', 'Quick'], time: 25, difficulty: 1,
+    nationality: 'Italiana', meal: 'Acompanhamento', tastes: ['Vegan', 'Rápido'], time: 25, difficulty: 1,
     rating: 4.2, votes: 44, date: '2026-07-01', portions: 4, source: '',
     blurb: 'A salad built to use stale bread. Only worth making when tomatoes are at their best.',
     notes: 'Salt the tomatoes first and use the juice they give up as the dressing.',
@@ -65,7 +71,7 @@ export const RECIPES: Recipe[] = [
     uses: [[{ q: 600, u: 'g', n: 'tomatoes' }], [{ q: 300, u: 'g', n: 'stale sourdough' }, { q: 2, u: 'tbsp', n: 'red wine vinegar' }], [{ q: 1, u: '', n: 'cucumber' }, { q: 1, u: '', n: 'red onion' }, { q: 4, u: 'tbsp', n: 'olive oil' }], [{ q: 1, u: 'handful', n: 'basil' }]],
     comments: [] },
   { id: 'dal', title: 'Dal Tadka', author: 'Rekha Iyer', submitter: 'Rekha Iyer',
-    nationality: 'Indian', meal: 'Main dish', tastes: ['Spicy', 'High-protein'], time: 40, difficulty: 2,
+    nationality: 'Indiana', meal: 'Prato principal', tastes: ['Picante', 'Rico em proteína'], time: 40, difficulty: 2,
     rating: 4.7, votes: 189, date: '2026-02-09', portions: 4, source: '',
     blurb: 'Split pigeon peas cooked soft, finished with spices bloomed in hot ghee and poured over.',
     notes: 'The tadka goes on at the last second, and you should hear it.',
@@ -79,7 +85,7 @@ export const RECIPES: Recipe[] = [
     comments: [{ by: 'Sun-hee Park', when: '1 week ago', text: 'Doubled the tadka. No regrets.', rating: 5 },
       { by: 'J. Whitcombe', when: '2 months ago', text: 'Red lentils work if you cannot find toor, and are ready in half the time.', rating: 4 }] },
   { id: 'scones', title: 'Buttermilk Scones', author: 'Joan Whitcombe', submitter: 'Ana Ribeiro',
-    nationality: 'British', meal: 'Baking', tastes: ['Vegetarian', 'Quick'], time: 30, difficulty: 2,
+    nationality: 'Britânica', meal: 'Pastelaria', tastes: ['Vegetariano', 'Rápido'], time: 30, difficulty: 2,
     rating: 4.3, votes: 97, date: '2026-01-22', portions: 8, source: 'https://example.org/scones',
     blurb: 'Cold butter, a light hand and a hot oven. Handled as little as possible they rise tall.',
     notes: 'Press the cutter straight down. Twisting it makes them rise crooked.',
@@ -92,7 +98,7 @@ export const RECIPES: Recipe[] = [
     uses: [[], [{ q: 85, u: 'g', n: 'cold butter' }, { q: 350, u: 'g', n: 'plain flour' }, { q: 3, u: 'tsp', n: 'baking powder' }, { q: 3, u: 'tbsp', n: 'caster sugar' }], [{ q: 175, u: 'ml', n: 'buttermilk' }], [], [{ q: 1, u: '', n: 'egg, beaten' }]],
     comments: [] },
   { id: 'lima', title: 'Sopa de Lima', author: 'Beatriz Canul', submitter: 'Diogo Neves',
-    nationality: 'Mexican', meal: 'Starter', tastes: ['Spicy', 'Gluten-free'], time: 50, difficulty: 3,
+    nationality: 'Mexicana', meal: 'Entrada', tastes: ['Picante', 'Sem glúten'], time: 50, difficulty: 3,
     rating: 4.6, votes: 58, date: '2026-06-20', portions: 4, source: '',
     blurb: 'A clear lime and chicken broth from Yucatán, with fried tortilla strips added at the table.',
     notes: 'Add the lime juice off the heat or the broth turns bitter.',
@@ -105,6 +111,11 @@ export const RECIPES: Recipe[] = [
     uses: [[{ q: 500, u: 'g', n: 'chicken thighs' }, { q: 1, u: 'L', n: 'chicken stock' }, { q: 1, u: '', n: 'onion' }, { q: 1, u: '', n: 'habanero' }], [], [{ q: 2, u: '', n: 'tomatoes' }, { q: 1, u: 'tsp', n: 'dried oregano' }], [{ q: 4, u: '', n: 'corn tortillas' }], [{ q: 2, u: '', n: 'limes, juiced' }]],
     comments: [] },
 ];
+
+export const RECIPES: Recipe[] = SEED_RECIPES.map(({ steps, uses, ...rest }) => ({
+  ...rest,
+  steps: steps.map((text, i) => ({ id: `s${i + 1}`, text, uses: uses[i] ?? [] })),
+}));
 
 // The signed-in reader. The ratings she has given are seeded so the
 // statistics page has a history; live actions add to them.

@@ -61,7 +61,12 @@ Firestore-backed, real, and durable across reloads:
 - **Recipes** — `recipes/{id}`, including the `public`/`circle`/`owner`
   visibility split and the rating aggregate.
 - **Submissions** — `submissions/{id}`: the pending → needs_revision/rejected
-  → published lifecycle.
+  → published lifecycle. A submission is either a new recipe (`kind: 'new'`;
+  approval creates a new recipe id) or an owner's proposed change to one of
+  their own published recipes (`kind: 'amendment'` + `targetRecipeId`;
+  approval updates that same recipe in place and never creates another).
+  Submissions written before amendments existed have neither field and read
+  as `'new'`.
 - **Ratings, comments, replies** — `recipes/{id}/ratings/*`,
   `recipes/{id}/comments/*` and their `replies` subcollection.
 - **Reports and asks** — `reports/{id}` and `asks/{id}`.
@@ -76,6 +81,32 @@ Still local/mock by design, not a gap to close later:
   `INITIAL_ACCOUNTS`) — a cosmetic demo list so the page has something to
   show; adding or removing a "mocked editor" there never touches anyone's
   real `role`.
+
+## Known gaps
+
+Open on purpose — each is a separate task, not something to fix in passing:
+
+- **`circleEmails` propagation.** Publishing a recipe writes
+  `circleEmails: []` (`publishSubmission` in `src/lib/submissionsRepo.ts`),
+  and an editor's content amend can change a recipe's `access` without
+  touching `circleEmails`. So a recipe published or amended into
+  `access: 'circle'` has an empty circle until its owner next edits their
+  inner circle (`setMyCircleEmails` in `src/lib/usersRepo.ts`). Amendments
+  deliberately cannot change `access` (rules-enforced), so they neither fix
+  nor worsen this. Any future photo access must mirror recipe access
+  exactly, so this has to be fixed — and explicitly tested — before it.
+- **Amendments: one open per recipe is a client-side convenience only.**
+  Firestore Rules can't enforce uniqueness across documents, so a
+  determined owner could file two; an editor applying them in turn has the
+  second overwrite the first.
+- **Amendments can go stale.** Rules only see a recipe as it is now, so
+  nothing stops an editor applying an amendment after the recipe has since
+  been edited (the apply silently overwrites that edit), and a takedown does
+  not close a pending amendment to the deleted recipe — applying it aborts
+  with an error and the editor rejects it instead.
+- **Step ids are unique by application validation only.** Firestore Rules
+  have no loops, so uniqueness of `steps[].id` is checked in the app (form
+  validation plus a guard on every write), not enforced by rules.
 
 ## Security Rules tests
 
