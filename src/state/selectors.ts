@@ -67,26 +67,26 @@ export function filtered(state: AppState): Recipe[] {
       const hay = (`${r.title} ${r.blurb} ${r.author} ${r.nationality} ${r.meal} ${r.tastes.join(' ')} ${r.ingredients.map((i) => i.n).join(' ')}`).toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
-    if (f.nationality !== 'All' && r.nationality !== f.nationality) return false;
-    if (f.meal !== 'All' && r.meal !== f.meal) return false;
-    if (f.author !== 'All' && r.author !== f.author) return false;
-    if (f.since !== 'Any time') {
-      const days = f.since === 'Last 30 days' ? 30 : f.since === 'Last 90 days' ? 90 : 365;
+    if (f.nationality !== 'Todas' && r.nationality !== f.nationality) return false;
+    if (f.meal !== 'Todas' && r.meal !== f.meal) return false;
+    if (f.author !== 'Todos' && r.author !== f.author) return false;
+    if (f.since !== 'Qualquer altura') {
+      const days = f.since === 'Últimos 30 dias' ? 30 : f.since === 'Últimos 90 dias' ? 90 : 365;
       if ((now.getTime() - new Date(r.date + 'T12:00:00').getTime()) / 86400000 > days) return false;
     }
-    if (f.rating !== 'Any' && r.rating < parseFloat(f.rating)) return false;
-    if (f.time !== 'Any' && r.time > parseInt(f.time, 10)) return false;
-    if (f.difficulty !== 'Any' && r.difficulty > parseInt(f.difficulty, 10)) return false;
+    if (f.rating !== 'Qualquer' && r.rating < parseFloat(f.rating)) return false;
+    if (f.time !== 'Qualquer' && r.time > parseInt(f.time, 10)) return false;
+    if (f.difficulty !== 'Qualquer' && r.difficulty > parseInt(f.difficulty, 10)) return false;
     return true;
   });
   const picked = f.tasteList || [];
   if (picked.length) out = out.filter((r) => picked.every((t) => r.tastes.indexOf(t) !== -1));
   const s = f.sort;
   out = out.slice().sort((a, b) =>
-    s === 'Newest first' ? (a.date < b.date ? 1 : -1)
-      : s === 'Quickest first' ? a.time - b.time
-        : s === 'Easiest first' ? a.difficulty - b.difficulty
-          : s === 'Title A to Z' ? a.title.localeCompare(b.title)
+    s === 'Mais recentes' ? (a.date < b.date ? 1 : -1)
+      : s === 'Mais rápidas' ? a.time - b.time
+        : s === 'Mais fáceis' ? a.difficulty - b.difficulty
+          : s === 'Título A a Z' ? a.title.localeCompare(b.title)
             : b.rating - a.rating);
   return out;
 }

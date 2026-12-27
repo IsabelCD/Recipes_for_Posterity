@@ -124,13 +124,13 @@ function toSubmission(id: string, data: FirestoreSubmissionData): Submission {
 // "Submitted 3 days ago" — computed from the real createdAt timestamp
 // instead of the old mock's hardcoded string.
 export function waitLabel(ts: Timestamp | null | undefined): string {
-  if (!(ts instanceof Timestamp)) return 'Just submitted';
+  if (!(ts instanceof Timestamp)) return 'Acabada de submeter';
   const days = Math.floor((Date.now() - ts.toDate().getTime()) / 86400000);
   if (days <= 0) {
     const hours = Math.floor((Date.now() - ts.toDate().getTime()) / 3600000);
-    return hours <= 0 ? 'Submitted moments ago' : `Submitted ${hours} hour${hours === 1 ? '' : 's'} ago`;
+    return hours <= 0 ? 'Submetida há instantes' : `Submetida há ${hours} hora${hours === 1 ? '' : 's'}`;
   }
-  return `Submitted ${days} day${days === 1 ? '' : 's'} ago`;
+  return `Submetida há ${days} dia${days === 1 ? '' : 's'}`;
 }
 
 // ── reader: own submissions ──

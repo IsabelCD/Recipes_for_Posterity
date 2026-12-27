@@ -24,7 +24,7 @@ function shapeStyle(shape: Shape, radius: number): CSSProperties {
 // same drop-a-photo interaction — click or drag a file onto the slot — and
 // keeps it in memory for the session, so the layout and empty-state look
 // the same without needing that runtime.
-export function ImageSlot({ id, shape = 'rounded', radius = 12, placeholder = 'Drop an image', src, style }: ImageSlotProps) {
+export function ImageSlot({ id, shape = 'rounded', radius = 12, placeholder = 'Larga aqui uma imagem', src, style }: ImageSlotProps) {
   const [dropped, setDropped] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [srcBroken, setSrcBroken] = useState(false);
