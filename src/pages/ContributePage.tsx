@@ -55,6 +55,13 @@ export function ContributePage() {
           <p style={{ fontSize: 16, maxWidth: '64ch', margin: '0 0 20px' }} className="text-muted">Corrige o que o editor pediu, depois envia de novo. Volta para a fila de espera de aprovação.</p>
           <p style={{ fontSize: 15, maxWidth: '64ch', margin: '0 0 28px' }}>Está tudo nas mesmas três páginas do formulário de submissão. Podes enviar a partir de qualquer página — um erro de escrita não precisa do formulário todo outra vez.</p>
         </>
+      ) : t.kind === 'amendment' ? (
+        <>
+          <h6 style={{ color: 'var(--color-accent)', margin: '0 0 10px' }}>Propor alterações</h6>
+          <h1 style={{ fontSize: 44, lineHeight: 1.04, letterSpacing: '-0.03em', margin: '0 0 10px' }}>Alterações a "{t.title}"</h1>
+          <p style={{ fontSize: 16, maxWidth: '64ch', margin: '0 0 20px' }} className="text-muted">A receita publicada não muda enquanto um editor não aprovar as tuas alterações. Se ele pedir mudanças, vais encontrá-las na tua página.</p>
+          <p style={{ fontSize: 15, maxWidth: '64ch', margin: '0 0 28px' }}>Está tudo nas mesmas três páginas do formulário de submissão, já preenchidas com a receita tal como está agora.</p>
+        </>
       ) : (
         <>
           <h6 style={{ color: 'var(--color-accent-2)', margin: '0 0 10px' }}>Só editores · a corrigir</h6>
@@ -152,7 +159,7 @@ export function ContributePage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {ACCESS_OPTIONS.map((o) => (
                 <label key={o.v} className="radio" style={{ alignItems: 'flex-start' }}>
-                  <input type="radio" name="access" checked={(form.access || 'public') === o.v} onChange={() => actions.setFormField('access', o.v)} />
+                  <input type="radio" name="access" checked={(form.access || 'public') === o.v} disabled={!!t?.amendsRecipeId} onChange={() => actions.setFormField('access', o.v)} />
                   <span className="dot" style={{ marginTop: 4 }} />
                   <span>
                     <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 17 }}>{o.label}</span>
@@ -161,6 +168,7 @@ export function ContributePage() {
                 </label>
               ))}
             </div>
+            {!!t?.amendsRecipeId && <p style={{ fontSize: 14, margin: '14px 0 0' }} className="text-muted">O acesso não muda por aqui.</p>}
             {form.access === 'circle' && (
               <p style={{ fontSize: 14, margin: '14px 0 0' }}>
                 Neste momento {state.circle.length === 1 ? 'há uma pessoa no teu círculo restrito' : `há ${state.circle.length} pessoas no teu círculo restrito`}. Adiciona ou remove pessoas n{'a'}{' '}
@@ -331,7 +339,7 @@ export function ContributePage() {
       <div style={{ display: 'flex', gap: 12, margin: '34px 0 0', alignItems: 'center' }}>
         {state.formStep > 1 && <button className="btn btn-secondary" onClick={actions.prevStep}>← Voltar</button>}
         {state.formStep < 3 && <button className="btn btn-primary" onClick={actions.nextStep}>Continuar →</button>}
-        {state.formStep === 3 && !t && <button className="btn btn-primary" onClick={actions.submitForm}>Enviar para revisão</button>}
+        {state.formStep === 3 && (!t || t.kind === 'amendment') && <button className="btn btn-primary" onClick={actions.submitForm}>{t ? 'Enviar alterações para revisão' : 'Enviar para revisão'}</button>}
         {t?.kind === 'pending' && (
           <>
             <button className="btn btn-primary" onClick={actions.saveEditAndPublish}>Guardar e publicar</button>

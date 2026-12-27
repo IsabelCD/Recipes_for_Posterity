@@ -252,6 +252,9 @@ export function RecipePage() {
               </button>
               <button className="btn btn-secondary" onClick={actions.printPage} style={{ margin: 0 }}>Imprimir esta receita</button>
               <a className="btn btn-secondary" href={translateUrl(r)} target="_blank" rel="noreferrer" style={{ margin: 0, textAlign: 'center' }}>Traduzir para português</a>
+              {state.signedIn && !!r.ownerUid && r.ownerUid === state.currentUser?.uid && (
+                <button className="btn btn-secondary" onClick={() => actions.startAmendment(r.id)} style={{ margin: 0 }}>Propor alterações a esta receita</button>
+              )}
             </div>
             <div data-print-keep className="print-keep" style={{ paddingTop: 22 }}>
               <h6 style={{ margin: '0 0 6px' }}>De relance</h6>

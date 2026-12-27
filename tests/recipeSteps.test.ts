@@ -2,7 +2,9 @@
 // needed, so this runs directly via `npm run test:unit`. It also gets swept
 // up by `npm run test:rules`, harmlessly, same as ingredientNormalization.
 import { describe, expect, test } from 'vitest';
-import { legacyStepId, newStepId, normalizeStoredSteps } from '../src/lib/recipeSteps';
+import {
+  assertUniqueStepIds, dedupeStepIds, findDuplicateStepId, legacyStepId, newStepId, normalizeStoredSteps,
+} from '../src/lib/recipeSteps';
 import type { FirestoreRecipeStep } from '../src/lib/firestoreRecipes';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -75,5 +77,65 @@ describe('normalizeStoredSteps', () => {
     expect(out[0]).toEqual({ id: 'a', text: 'Fry.', uses, photoSlotId: 'step-d1-1' });
     expect(out[1]).toEqual({ id: 'b', text: 'Serve.', uses: [] });
     expect('photoSlotId' in out[1]).toBe(false);
+  });
+});
+
+describe('findDuplicateStepId / assertUniqueStepIds', () => {
+  test('distinct ids are fine', () => {
+    const steps = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+    expect(findDuplicateStepId(steps)).toBeNull();
+    expect(() => assertUniqueStepIds(steps)).not.toThrow();
+  });
+
+  test('a repeated id is found and rejected', () => {
+    const steps = [{ id: 'a' }, { id: 'b' }, { id: 'a' }];
+    expect(findDuplicateStepId(steps)).toBe('a');
+    expect(() => assertUniqueStepIds(steps)).toThrow(/Duplicate step id "a"/);
+  });
+
+  test('two freshly generated ids never trip it', () => {
+    const steps = Array.from({ length: 50 }, () => ({ id: newStepId() }));
+    expect(() => assertUniqueStepIds(steps)).not.toThrow();
+  });
+
+  test('steps with no id (legacy, stored before ids existed) are not counted as duplicates', () => {
+    expect(findDuplicateStepId([{}, {}, { id: '' }, { id: 'a' }])).toBeNull();
+    expect(() => assertUniqueStepIds([{ text: 'x' }, { text: 'y' }] as { id?: string }[])).not.toThrow();
+  });
+
+  test('legacy ids from the read fallback are distinct, so a legacy recipe passes the guard', () => {
+    const out = normalizeStoredSteps([{ text: 'One.', uses: [] }, { text: 'Two.', uses: [] }]);
+    expect(() => assertUniqueStepIds(out)).not.toThrow();
+  });
+});
+
+describe('dedupeStepIds (form-state repair)', () => {
+  test('leaves unique ids untouched, including object identity', () => {
+    const steps = [{ id: 'a', text: 'x' }, { id: 'b', text: 'y' }];
+    const out = dedupeStepIds(steps);
+    expect(out[0]).toBe(steps[0]);
+    expect(out[1]).toBe(steps[1]);
+  });
+
+  test('keeps the first of a repeated id and regenerates the rest, without touching other fields', () => {
+    const steps = [{ id: 'a', text: 'one' }, { id: 'a', text: 'two' }, { id: 'a', text: 'three' }];
+    const out = dedupeStepIds(steps);
+    expect(out[0].id).toBe('a');
+    expect(out[1].id).not.toBe('a');
+    expect(out[2].id).not.toBe('a');
+    expect(out[1].id).not.toBe(out[2].id);
+    expect(out.map((s) => s.text)).toEqual(['one', 'two', 'three']);
+    expect(findDuplicateStepId(out)).toBeNull();
+  });
+
+  test('does not mutate its input', () => {
+    const steps = [{ id: 'a', text: 'one' }, { id: 'a', text: 'two' }];
+    dedupeStepIds(steps);
+    expect(steps.map((s) => s.id)).toEqual(['a', 'a']);
+  });
+
+  test('an empty id is replaced', () => {
+    const out = dedupeStepIds([{ id: '', text: 'x' }]);
+    expect(out[0].id).not.toBe('');
   });
 });

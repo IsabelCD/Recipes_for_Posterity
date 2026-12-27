@@ -7,11 +7,11 @@ import { Timestamp, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firest
 import { auth, db } from '../lib/firebase';
 import { amendRecipe, loadVisibleRecipes, type VisibilityContext } from '../lib/recipesRepo';
 import {
-  amendSubmissionContent, contentFromFormFields, createSubmission, discardSubmission,
+  amendSubmissionContent, applyAmendment as applyAmendmentOp, contentFromFormFields, createSubmission, discardSubmission,
   publishSubmission as publishSubmissionOp, queryModerationQueue, queryMySubmissions,
   rejectSubmission as rejectSubmissionOp, requestRevision, resubmitSubmission,
 } from '../lib/submissionsRepo';
-import { newStepId } from '../lib/recipeSteps';
+import { dedupeStepIds, findDuplicateStepId, newStepId } from '../lib/recipeSteps';
 import { clearRating, loadMyRatings, rateRecipe } from '../lib/ratingsRepo';
 import { loadComments, postComment as postCommentOp, postReply as postReplyOp } from '../lib/commentsRepo';
 import {
@@ -182,6 +182,11 @@ export interface AppActions {
   saveEdit(): void;
   saveEditAndPublish(): void;
   resubmitOwnSubmission(): void;
+  // Owner-only: starts a proposed change to one of their own published
+  // recipes, pre-filled from the live recipe. Nothing is written until the
+  // form is submitted, and the live recipe never changes until an editor
+  // approves.
+  startAmendment(recipeId: string): void;
 
   // ── my page ──
   setCircleDraft(v: string): void;
@@ -202,7 +207,7 @@ export interface AppActions {
 
   // ── admin queue ──
   publishSubmission(p: PendingSubmission): void;
-  loadIntoForm(src: PendingSubmission | AppState['recipes'][number], kind: 'pending' | 'mine' | 'recipe', reportId?: string | null): void;
+  loadIntoForm(src: PendingSubmission | AppState['recipes'][number], kind: 'pending' | 'mine' | 'recipe' | 'amendment', reportId?: string | null): void;
   pickQueueReason(id: string, label: string): void;
   setQueueNote(id: string, v: string): void;
   approveSubmission(id: string): void;
@@ -400,17 +405,24 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     const loadIntoForm: AppActions['loadIntoForm'] = (src, kind, reportId = null) => {
       const s = stateRef.current;
       const anySrc = src as PendingSubmission & { photoKey?: string };
-      const steps = (anySrc.steps || []).map((st) => ({
+      // A repeated step id (it can't happen through the app, but nothing in
+      // Firestore forbids it) is repaired here, in form state only — the
+      // stored document is untouched until the user saves.
+      const steps = dedupeStepIds((anySrc.steps || []).map((st) => ({
         id: st.id,
         text: st.text,
         photo: !!st.photoSlotId,
         photoId: st.photoSlotId || '',
         uses: (st.uses || []).map((u) => ({ q: u.qb ? '' : String(u.q || ''), u: u.qb ? '' : (u.u || ''), n: u.n, qb: !!u.qb })),
-      }));
+      })));
+      // The published recipe this form is proposing changes to, if it is an
+      // amendment: the recipe itself for a new proposal, or the target of an
+      // amendment submission being revised/corrected.
+      const amendsRecipeId = kind === 'amendment' ? anySrc.id : (anySrc.kind === 'amendment' ? anySrc.targetRecipeId : undefined);
       const draft = (anySrc.photoKey || anySrc.id || 'd1').replace(/^p-/, '');
       setState((s2) => ({
         ...s2, page: 'contribute', formStep: 1, formDone: false, formError: '', draftId: draft,
-        editTarget: { kind, id: anySrc.id, title: anySrc.title, reportId: reportId || null },
+        editTarget: { kind, id: anySrc.id, title: anySrc.title, reportId: reportId || null, ...(amendsRecipeId ? { amendsRecipeId } : {}) },
         form: {
           title: anySrc.title || '', author: anySrc.author === 'desconhecido' ? '' : (anySrc.author || ''),
           submitter: anySrc.submitter || '', source: anySrc.source || '',
@@ -442,6 +454,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     // validator) so none of their existing wording has to change.
     const stepsAndAmountsError = (form: FormState): string => {
       if (!form.steps.some((st) => st.text.trim())) return 'Escreve pelo menos um passo.';
+      if (findDuplicateStepId(form.steps) !== null) return 'Dois passos ficaram com o mesmo identificador interno. Recarrega a página e tenta de novo.';
       if (form.ingredients.some((i) => i.n.trim() && !i.qb && !isValidAmount(i.q))) {
         return 'As quantidades dos ingredientes têm de ser um número (por exemplo, 400), a não ser que estejam marcadas q.b.';
       }
@@ -511,6 +524,22 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!ownerUid) { flash('Esta submissão não tem um autor associado e não pode ser publicada.'); return; }
       (async () => {
         try {
+          // An amendment updates the recipe it targets, in place — it must
+          // never go down the new-recipe path below (which would mint a
+          // second recipe id; publishSubmissionOp refuses one outright).
+          if (p.kind === 'amendment' && p.targetRecipeId) {
+            await applyAmendmentOp(p.id, p.targetRecipeId, {
+              title: p.title, author: p.author, nationality: p.nationality, meal: p.meal,
+              tastes: p.tastes, time: p.time, difficulty: p.difficulty, portions: p.portions, source: p.source,
+              notes: p.notes || '', access: p.access || 'public',
+              ingredients: p.ingredients, steps: p.steps, photos: p.photos || [],
+              editedOn: TODAY, editedBy: me(stateRef.current).name || 'Um editor',
+            });
+            flash(`As alterações a “${p.title}” foram aplicadas à receita.`);
+            refreshRecipesNow();
+            refreshSubmissionsNow();
+            return;
+          }
           await publishSubmissionOp({
             id: p.id, title: p.title, author: p.author, submitter: p.submitter, nationality: p.nationality,
             meal: p.meal, tastes: p.tastes, time: p.time, difficulty: p.difficulty,
@@ -525,7 +554,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           refreshSubmissionsNow();
         } catch (e) {
           console.error('[submissions] publish failed', e);
-          flash('Não foi possível publicar esta receita. Tenta de novo.');
+          flash(p.kind === 'amendment'
+            ? 'Não foi possível aplicar esta alteração. Se a receita já não existir, rejeita a alteração.'
+            : 'Não foi possível publicar esta receita. Tenta de novo.');
         }
       })();
     };
@@ -627,7 +658,18 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       window.scrollTo(0, 0);
       (async () => {
         try {
-          if (publishAfter) {
+          if (publishAfter && base.kind === 'amendment' && base.targetRecipeId) {
+            // Corrected, then applied to the recipe it amends — not published
+            // as a new one.
+            await applyAmendmentOp(base.id, base.targetRecipeId, {
+              title: v.title, author: v.author, nationality: v.nationality, meal: v.meal,
+              tastes: v.tastes, time: v.time, difficulty: v.difficulty, portions: v.portions, source: v.source,
+              notes: v.notes, access: v.access, ingredients: content.ingredients, steps: content.steps,
+              photos: content.photos, editedOn: TODAY, editedBy: me(s).name || 'Um editor',
+            });
+            flash(`As alterações a “${v.title}” foram aplicadas à receita.`);
+            refreshRecipesNow();
+          } else if (publishAfter) {
             await publishSubmissionOp({
               id: base.id, title: v.title, author: v.author, submitter: v.submitter, nationality: v.nationality,
               meal: v.meal, tastes: v.tastes, time: v.time, difficulty: v.difficulty,
@@ -692,6 +734,22 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           flash('Não foi possível descartar esta submissão. Tenta de novo.');
         }
       })();
+    };
+
+    // Owner-only. One open amendment per recipe: a pending or needs_revision
+    // one blocks a new request (a rejected one doesn't). This is a client
+    // convenience only — Firestore Rules can't enforce uniqueness across
+    // documents, so a determined owner could still file two; an editor
+    // applying them in turn would have the second overwrite the first.
+    const startAmendment = (recipeId: string) => {
+      const s = stateRef.current;
+      const r = s.recipes.find((x) => x.id === recipeId);
+      const uid = s.currentUser?.uid;
+      if (!r || !uid || !r.ownerUid || r.ownerUid !== uid) { flash('Só quem submeteu esta receita lhe pode propor alterações.'); return; }
+      const open = s.mySubmissions.some((x) => x.kind === 'amendment' && x.targetRecipeId === recipeId
+        && (x.status === 'pending' || x.status === 'needs_revision'));
+      if (open) { flash('Já tens uma alteração a esta receita em curso. Vê-a na tua página.'); return; }
+      loadIntoForm(r, 'amendment');
     };
 
     return {
@@ -993,10 +1051,14 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           form.author.trim() ? '' : 'Precisa de verificação: sem autor indicado.',
         );
         const owner = { uid: s.currentUser.uid, email: s.currentUser.email };
+        // The form is in amendment mode when it was opened from one of the
+        // owner's published recipes (editTarget.kind === 'amendment').
+        const t = s.editTarget;
+        const amendmentOf = t && t.kind === 'amendment' ? { targetRecipeId: t.id } : undefined;
         (async () => {
           try {
-            await createSubmission(owner, submitter, content);
-            setState((s2) => ({ ...s2, formDone: true, lastTitle: title, formError: '' }));
+            await createSubmission(owner, submitter, content, amendmentOf);
+            setState((s2) => ({ ...s2, formDone: true, lastTitle: title, formError: '', editTarget: null }));
             refreshSubmissionsNow();
           } catch (e) {
             console.error('[submissions] create failed', e);
@@ -1007,19 +1069,20 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       },
       resetForm: () => {
         const name = me(stateRef.current).name;
-        setState((s) => ({ ...s, formDone: false, formStep: 1, formError: '', form: freshForm(name), draftId: `d${Date.now()}` }));
+        setState((s) => ({ ...s, formDone: false, formStep: 1, formError: '', editTarget: null, form: freshForm(name), draftId: `d${Date.now()}` }));
       },
       cancelEdit: () => {
         const t = stateRef.current.editTarget;
         setState((s) => ({ ...s, editTarget: null, formStep: 1, formError: '',
-          page: t && t.kind === 'recipe' ? 'recipe' : t && t.kind === 'mine' ? 'me' : 'admin',
-          recipeId: t && t.kind === 'recipe' ? t.id : s.recipeId }));
+          page: t && (t.kind === 'recipe' || t.kind === 'amendment') ? 'recipe' : t && t.kind === 'mine' ? 'me' : 'admin',
+          recipeId: t && (t.kind === 'recipe' || t.kind === 'amendment') ? t.id : s.recipeId }));
         flash('Nada foi alterado.');
         window.scrollTo(0, 0);
       },
       saveEdit: () => saveAmendment(false),
       saveEditAndPublish: () => saveAmendment(true),
       resubmitOwnSubmission,
+      startAmendment,
 
       setCircleDraft: (v) => setState((s) => ({ ...s, circleDraft: v, circleError: '' })),
       addCircleEmail: () => {

@@ -67,8 +67,14 @@ export interface Recipe {
   editedBy?: string;
 }
 
+// A submission is either a brand-new recipe or a proposed change to one the
+// submitter already owns and has published — see src/lib/submissionsRepo.ts.
+export type SubmissionKind = 'new' | 'amendment';
+
 export interface PendingSubmission {
   id: string;
+  kind?: SubmissionKind;
+  targetRecipeId?: string;
   title: string;
   author: string;
   submitter: string;
@@ -235,11 +241,18 @@ export interface Filters {
 export type EditTarget = {
   // 'pending' — an editor amending someone else's queued submission.
   // 'mine' — the owning reader editing their own needs_revision submission
-  // to resubmit it. 'recipe' — amending an already-published recipe.
-  kind: 'pending' | 'mine' | 'recipe';
+  // to resubmit it. 'recipe' — an editor amending an already-published
+  // recipe. 'amendment' — the owner starting a proposed change to their
+  // own published recipe (`id` is that recipe's id).
+  kind: 'pending' | 'mine' | 'recipe' | 'amendment';
   id: string;
   title: string;
   reportId: string | null;
+  // Set whenever the form is editing an amendment — a new proposal, or an
+  // existing amendment submission being revised or corrected — and holds
+  // the id of the published recipe it targets. The form locks `access`
+  // while this is set.
+  amendsRecipeId?: string;
 } | null;
 
 export type PageKey =

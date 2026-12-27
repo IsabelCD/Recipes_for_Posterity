@@ -34,6 +34,7 @@ export function AdminPage() {
                   <i className={`ph-duotone ${mealIcon(p.meal)}`} style={{ fontSize: 15, color: 'var(--color-accent-700)' }} aria-hidden="true" />{p.meal}
                 </span>
                 <span className="tag tag-outline" style={{ whiteSpace: 'nowrap' }}>{p.tastes.join(' · ')}</span>
+                {p.kind === 'amendment' && <span className="tag tag-accent-2">Alteração a uma receita publicada</span>}
               </div>
               <div style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 24, lineHeight: 1.15, marginBottom: 4 }}>{p.title}</div>
               <div style={{ fontSize: 14, marginBottom: 8 }} className="text-muted">
@@ -42,11 +43,16 @@ export function AdminPage() {
               <div style={{ fontSize: 15, lineHeight: 1.5, maxWidth: '64ch' }}>{p.summary}</div>
               {!!p.source && <div style={{ fontSize: 14, marginTop: 6 }}>Link submetido: <a href={p.source} target="_blank" rel="noreferrer">{host(p.source)}</a></div>}
               {!!p.flag && <div style={{ fontSize: 14, marginTop: 8, color: 'var(--color-accent-2-700)' }}>{p.flag}</div>}
+              {p.kind === 'amendment' && !!p.targetRecipeId && (
+                <div style={{ fontSize: 14, marginTop: 6 }}>
+                  Propõe alterações a uma receita já publicada. <a href="#" onClick={(e) => { e.preventDefault(); actions.openRecipe(p.targetRecipeId as string); }}>Ver a receita atual</a>
+                </div>
+              )}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 13 }} className="text-muted">{p.wait}</div>
               <div style={{ fontSize: 13 }} className="text-muted">{photoLine}</div>
-              <button className="btn btn-primary" onClick={() => actions.approveSubmission(p.id)}>Aprovar e publicar</button>
+              <button className="btn btn-primary" onClick={() => actions.approveSubmission(p.id)}>{p.kind === 'amendment' ? 'Aprovar e aplicar alteração' : 'Aprovar e publicar'}</button>
               <button className="btn btn-secondary" onClick={() => actions.loadIntoForm(p, 'pending')}>Corrigir antes de aprovar</button>
               <p style={{ fontSize: 12, margin: 0 }} className="text-muted">Para pequenas correções — um erro de escrita, uma unidade, uma quantidade em falta — sem escrever ao autor.</p>
               <div style={{ paddingTop: 10, borderTop: '1px solid var(--color-divider)' }}>
@@ -91,6 +97,7 @@ export function AdminPage() {
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 8 }}>
                 <span className="tag tag-accent">Pendente de revisão</span>
                 <span className="tag tag-outline">{p.reason}</span>
+                {p.kind === 'amendment' && <span className="tag tag-accent-2">Alteração a uma receita publicada</span>}
               </div>
               <div style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 22, lineHeight: 1.15, marginBottom: 4 }}>{p.title}</div>
               <div style={{ fontSize: 14, marginBottom: 6 }} className="text-muted">Autor: {p.author} · submetida por {p.submitter}</div>

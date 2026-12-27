@@ -145,6 +145,7 @@ export function MyPage() {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 6 }}>
                   <span className="tag tag-accent">Pendente de revisão</span>
                   <span className="tag tag-outline">{w.reason}</span>
+                  {w.kind === 'amendment' && <span className="tag tag-accent-2">Alteração a uma receita publicada</span>}
                 </div>
                 <div style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 19 }}>{w.title}</div>
                 <div style={{ fontSize: 14 }} className="text-muted">Escrita a partir de {w.author}</div>
@@ -170,6 +171,7 @@ export function MyPage() {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 6 }}>
                   <span className="tag tag-neutral">Rejeitada</span>
                   <span className="tag tag-outline">{w.reason}</span>
+                  {w.kind === 'amendment' && <span className="tag tag-accent-2">Alteração a uma receita publicada</span>}
                 </div>
                 <div style={{ fontFamily: 'var(--font-heading)', fontWeight: 600, fontSize: 19 }}>{w.title}</div>
                 <div style={{ fontSize: 14 }} className="text-muted">Escrita a partir de {w.author}</div>
@@ -188,6 +190,7 @@ export function MyPage() {
           {waiting.map((w) => (
             <div key={w.id} style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'baseline', padding: '5px 0', fontSize: 15 }}>
               <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 600 }}>{w.title}</span>
+              {w.kind === 'amendment' && <span className="tag tag-accent-2">Alteração a uma receita publicada</span>}
               <span className="text-muted">Escrita a partir de {w.author}</span>
               <span className="text-muted" style={{ marginLeft: 'auto' }}>{w.wait}</span>
             </div>
