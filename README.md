@@ -128,6 +128,42 @@ connection code is compiled out entirely rather than just skipped at
 runtime. Set `VITE_USE_FIREBASE_EMULATORS=false` in `.env.local` to point a
 dev server at the real Firebase project instead.
 
+## Photo compression
+
+`compressPhoto(file)` in `src/lib/compressPhoto.ts` turns a picked photo into
+two WebP files, `full` (longest edge up to 1600 px, 1 MiB) and `thumb` (480 px,
+100 KiB), re-encoded from its pixels so no EXIF or GPS data is carried over.
+**Nothing in the app calls it yet**, and nothing is uploaded. All limits and
+quality steps are in `PHOTO_SETTINGS` in that file.
+
+- Accepts JPEG, PNG and still WebP, judged by the file's contents rather than
+  its name (`src/lib/photoFormat.ts`). Anything else is rejected with a
+  `PhotoCompressionError`; `photoErrorMessage` gives the text to show. The
+  original is never returned as a fallback.
+- The output can be larger than an original that was already heavily
+  compressed. That is accepted: re-encoding is what removes the metadata.
+- Safari can't encode WebP, so there (and only there) `src/lib/webpEncoder.ts`
+  loads `@jsquash/webp`, libwebp compiled to WebAssembly.
+- Memory: decoding takes 4 bytes per pixel, so a photo at the 50-megapixel
+  limit needs about 200 MB, plus the output canvas and the encoder's own
+  memory. Photos are therefore processed one at a time, even when several
+  calls are made at once.
+
+```bash
+npm run test:browser   # real encoding and decoding, in the installed Chrome
+```
+
+**Before production, on a real iPhone** — the automated tests force the
+fallback encoder to run in Chrome, which proves nothing about Safari itself.
+Still unverified:
+
+- compression works at all in Safari, with correct orientation, and how long
+  the page freezes while the fallback encodes;
+- whether the input limits (30 MiB, 50 megapixels, 16,384 px) are safe for a
+  phone's memory. They are provisional: reassess them after this test;
+- whether iOS hands over a JPEG when a HEIC photo is picked. Don't assume so:
+  HEIC is rejected, with a message asking for a JPEG.
+
 ## Images
 
 `src/images/` holds the real photographs, imported directly (as ES
