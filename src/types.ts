@@ -1,3 +1,5 @@
+import type { Timestamp } from 'firebase/firestore';
+
 export type Access = 'public' | 'circle' | 'owner';
 export type Role = 'reader' | 'editor';
 
@@ -29,13 +31,53 @@ export interface CommentReply {
 
 // One step of a recipe. `id` is stable for the life of the step (see
 // src/lib/recipeSteps.ts); `uses` is how much of each ingredient this step
-// uses; `photoSlotId` is still the placeholder it always was.
+// uses; `photoSlotId` is still the placeholder it always was. `photoId` is a
+// real uploaded photo (see PhotoAsset), at most one per step.
 export interface RecipeStep {
   id: string;
   text: string;
   uses: Ingredient[];
   photoSlotId?: string;
+  photoId?: string;
 }
+
+// Where in a recipe a photo belongs. Fixed when the photo is created.
+export type PhotoPlacement = { kind: 'recipe'; stepId: null } | { kind: 'step'; stepId: string };
+
+// 'draft' — uploaded, not part of anything yet; only its owner can see it.
+// 'submission' — part of a submission waiting for an editor. 'published' — on
+// a live recipe, and exactly as visible as that recipe. 'retired' — removed,
+// readable by nobody, waiting for its files to be deleted. It only ever moves
+// forwards through these, and firestore.rules decides who may move it.
+export type PhotoStatus = 'draft' | 'submission' | 'published' | 'retired';
+
+export interface PhotoFile {
+  path: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+// A photoAssets/{photoId} document: everything about one uploaded photo except
+// its pixels. See src/lib/photoAssets.ts.
+export type PhotoAsset = PhotoPlacement & {
+  ownerUid: string;
+  status: PhotoStatus;
+  submissionId: string | null;
+  // The recipe it is on or, while in a submission, the one its amendment
+  // targets (null for a new recipe).
+  recipeId: string | null;
+  full: PhotoFile;
+  thumb: PhotoFile;
+  contentType: 'image/webp';
+  createdAt: Timestamp;
+  // Copied from the recipe once published; 'owner' and [] before and after.
+  access: Access;
+  circleEmails: string[];
+  // When that copy was last checked against the recipe.
+  syncedAt: Timestamp | null;
+  retiredAt: Timestamp | null;
+};
 
 export interface Recipe {
   id: string;
@@ -62,6 +104,8 @@ export interface Recipe {
   ownerEmail?: string;
   circleEmails?: string[];
   photos?: string[];
+  // Uploaded photos of the dish itself; the first is the cover.
+  photoIds?: string[];
   photoKey?: string;
   editedOn?: string;
   editedBy?: string;
@@ -96,6 +140,7 @@ export interface PendingSubmission {
   notes?: string;
   blurb?: string;
   photos?: string[];
+  photoIds?: string[];
   photoKey?: string;
 }
 

@@ -3,9 +3,12 @@
 // any action that publishes/amends/deletes a recipe — goes through
 // `loadVisibleRecipes` for reads, so the "which query for which identity"
 // logic exists exactly once.
-import { collection, doc, getDoc, getDocs, query, updateDoc, where } from 'firebase/firestore';
+import {
+  collection, doc, getDoc, getDocs, query, runTransaction, where, type Transaction,
+} from 'firebase/firestore';
 import { db } from './firebase';
 import { toAppRecipe, type FirestoreRecipeData, type FirestoreRecipeStep } from './firestoreRecipes';
+import { refsFor, settleRecipePhotos } from './photoAssets';
 import { assertUniqueStepIds } from './recipeSteps';
 import type { Access, Ingredient, Recipe, Role } from '../types';
 
@@ -25,8 +28,14 @@ export async function queryOwnRecipes(uid: string): Promise<Recipe[]> {
   return docsToRecipes(await getDocs(q));
 }
 
+// The `access` filter is what lets firestore.rules prove this query safe: a
+// circle list counts only while the recipe is a circle recipe. The pair of
+// filters has its own index in firestore.indexes.json.
 export async function queryCircleRecipes(email: string): Promise<Recipe[]> {
-  const q = query(collection(db, RECIPES_COLLECTION), where('circleEmails', 'array-contains', email));
+  const q = query(
+    collection(db, RECIPES_COLLECTION),
+    where('access', '==', 'circle'), where('circleEmails', 'array-contains', email),
+  );
   return docsToRecipes(await getDocs(q));
 }
 
@@ -75,9 +84,24 @@ export async function loadVisibleRecipes(ctx: VisibilityContext): Promise<Recipe
   return dedupeById([...pub, ...own, ...circle]);
 }
 
+// The `circleEmails` a recipe with this access has to carry: its owner's
+// current circle if it is a circle recipe, nobody otherwise. Read inside the
+// caller's transaction, so if the circle changes meanwhile the write starts
+// over or is refused by firestore.rules' circleInStep(), never goes through. A seeded
+// recipe with no owner keeps the list it has.
+export async function circleFor(
+  tx: Transaction, access: Access, ownerUid: string | null, current: string[] = [],
+): Promise<string[]> {
+  if (access !== 'circle') return [];
+  if (!ownerUid) return current;
+  const owner = await tx.get(doc(db, 'users', ownerUid));
+  const circle: unknown = owner.data()?.circleEmails;
+  return Array.isArray(circle) ? circle : [];
+}
+
 // Everything an editor's "fix" (amend) form can change about an
-// already-published recipe. Deliberately excludes ownerUid/ownerEmail/
-// circleEmails/access-driven visibility bookkeeping, rating/votes/
+// already-published recipe. Deliberately excludes ownerUid/ownerEmail,
+// circleEmails (which follows `access` — see circleFor), rating/votes/
 // ratingSum, date, blurb and comments — none of those are fields the
 // amend form even shows, and firestore.rules' isEditorContentAmend()
 // independently enforces the same boundary (only these fields may move).
@@ -85,6 +109,9 @@ export interface RecipeAmendment {
   title: string; author: string; submitter: string; nationality: string; meal: string;
   tastes: string[]; time: number; difficulty: number; portions: number; source: string;
   notes: string; access: Access; ingredients: Ingredient[]; steps: FirestoreRecipeStep[]; photos: string[];
+  // Left out by a form that doesn't deal in uploaded photos, which then stay
+  // as they are. An editor can take photos away here but never add one.
+  photoIds?: string[];
   editedOn: string; editedBy: string;
 }
 
@@ -95,5 +122,14 @@ export interface RecipeAmendment {
 // actually persists now instead of only updating local state.
 export async function amendRecipe(id: string, content: RecipeAmendment): Promise<void> {
   assertUniqueStepIds(content.steps);
-  await updateDoc(doc(db, RECIPES_COLLECTION, id), { ...content });
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, RECIPES_COLLECTION, id);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('This recipe no longer exists.');
+    const live = snap.data() as FirestoreRecipeData;
+    const circleEmails = await circleFor(tx, content.access, live.ownerUid, live.circleEmails);
+    const after = { ...content, ...refsFor(content, live), circleEmails };
+    settleRecipePhotos(tx, id, live, after);
+    tx.update(ref, after);
+  });
 }

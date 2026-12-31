@@ -12,8 +12,8 @@ import { connectStorageEmulator, getStorage } from 'firebase/storage';
 // files (or AppStateContext.tsx's own sign-in/sign-up/sign-out calls),
 // never directly from a page or component.
 //
-// Cloud Storage is initialized here but nothing uses it yet; storage.rules
-// is deny-all until photo upload is built.
+// Cloud Storage is initialized here but nothing uses it yet: storage.rules is
+// ready for photos (see src/lib/photoAssets.ts), but uploading isn't built.
 const firebaseConfig: FirebaseOptions = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,

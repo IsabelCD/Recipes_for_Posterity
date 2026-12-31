@@ -129,9 +129,18 @@ describe('firestore.rules — /recipes/{recipeId} (Phase 1: read-only)', () => {
     await seedRecipe('circleForAlice', circleRecipe('circleForAlice', BOB_EMAIL, [ALICE_EMAIL]));
     await seedRecipe('circleForSomeoneElse', circleRecipe('circleForSomeoneElse', BOB_EMAIL, ['nobody@example.com']));
     const db = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL }).firestore();
-    const q = query(collection(db, 'recipes'), where('circleEmails', 'array-contains', ALICE_EMAIL));
-    const snap = await assertSucceeds(getDocs(q));
+    const inCircle = where('circleEmails', 'array-contains', ALICE_EMAIL);
+    const snap = await assertSucceeds(getDocs(query(collection(db, 'recipes'), where('access', '==', 'circle'), inCircle)));
     expect(snap.docs.map((d) => d.id)).toEqual(['circleForAlice']);
+    // Without the access filter it could match a recipe that is no longer a
+    // circle recipe, so the rules refuse it.
+    await assertFails(getDocs(query(collection(db, 'recipes'), inCircle)));
+  });
+
+  test('a circle list left on an owner-only recipe lets nobody in', async () => {
+    await seedRecipe('madePrivate', { ...circleRecipe('madePrivate', BOB_EMAIL, [ALICE_EMAIL]), access: 'owner' });
+    const db = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL }).firestore();
+    await assertFails(getDoc(doc(db, 'recipes', 'madePrivate')));
   });
 
   test('reader cannot run an unconstrained query that could return other users’ private recipes', async () => {

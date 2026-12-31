@@ -6,12 +6,16 @@
 // queries are shaped to satisfy — especially the note on list-query
 // provability under `match /submissions/{submissionId}`.
 import {
-  collection, deleteDoc, doc, getDocs, query, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
+  collection, doc, getDocs, query, runTransaction, serverTimestamp, Timestamp, updateDoc, where,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import type { FirestoreRecipeStep } from './firestoreRecipes';
+import type { FirestoreRecipeData, FirestoreRecipeStep } from './firestoreRecipes';
+import {
+  approvablePhotos, PHOTO_LIMITS, photosToSettle, refsFor, settleRecipePhotos, settleSubmissionPhotos, withdrawPhotos,
+  withoutPhotos, type PhotoRefs,
+} from './photoAssets';
 import { assertUniqueStepIds, normalizeStoredSteps } from './recipeSteps';
-import type { RecipeAmendment } from './recipesRepo';
+import { circleFor, type RecipeAmendment } from './recipesRepo';
 import type {
   Access, Ingredient, PendingSubmission, RecipeStep, RejectedSubmission, Submission, SubmissionKind,
   SubmissionStatus,
@@ -45,6 +49,10 @@ interface FirestoreSubmissionData {
   ingredients: Ingredient[];
   steps: FirestoreRecipeStep[];
   photos: string[];
+  // Both absent unless the submission was written by a form that deals in
+  // uploaded photos — see PhotoRefs in src/lib/photoAssets.ts.
+  photoIds?: string[];
+  photoAssetIds?: string[];
   summary: string;
   flag: string;
   reason: string;
@@ -62,6 +70,7 @@ export interface SubmissionContent {
   title: string; author: string; nationality: string; meal: string;
   tastes: string[]; time: number; difficulty: number; portions: number; source: string;
   notes: string; access: Access; ingredients: Ingredient[]; steps: FirestoreRecipeStep[]; photos: string[];
+  photoIds?: string[];
   summary: string; flag: string;
 }
 
@@ -99,7 +108,7 @@ function toPendingSubmission(id: string, data: FirestoreSubmissionData): Pending
     ingredients: data.ingredients,
     steps: normalizeStoredSteps(data.steps),
     access: data.access, ownerUid: data.ownerUid, ownerEmail: data.ownerEmail, notes: data.notes,
-    photos: data.photos,
+    photos: data.photos, ...(data.photoIds ? { photoIds: data.photoIds } : {}),
   };
 }
 
@@ -150,7 +159,30 @@ export async function createSubmission(
     createdAt: serverTimestamp() as unknown as Timestamp,
     updatedAt: serverTimestamp() as unknown as Timestamp,
   };
-  await setDoc(ref, data);
+  await runTransaction(db, async (tx) => {
+    if (content.photoIds) {
+      const refs = refsFor(content, {});
+      await settleSubmissionPhotos(tx, ref.id, data.targetRecipeId ?? null, [], refs.photoAssetIds);
+      Object.assign(data, refs);
+    }
+    tx.set(ref, data);
+  });
+}
+
+// Replaces a submission's content, and brings its photos along: new ones are
+// attached to it and any it no longer uses are retired.
+async function replaceContent(id: string, content: SubmissionContent, also: Record<string, unknown>): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, SUBMISSIONS_COLLECTION, id);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('This submission no longer exists.');
+    const stored = snap.data() as FirestoreSubmissionData;
+    const refs: Partial<PhotoRefs> = content.photoIds || stored.photoAssetIds ? refsFor(content, stored) : {};
+    if (refs.photoAssetIds) {
+      await settleSubmissionPhotos(tx, id, stored.targetRecipeId ?? null, stored.photoAssetIds ?? [], refs.photoAssetIds);
+    }
+    tx.update(ref, { ...content, ...refs, ...also });
+  });
 }
 
 export async function queryMySubmissions(uid: string): Promise<Submission[]> {
@@ -163,14 +195,19 @@ export async function queryMySubmissions(uid: string): Promise<Submission[]> {
 // 'pending'. Firestore rules only allow this exact transition on a doc
 // the caller owns.
 export async function resubmitSubmission(id: string, content: SubmissionContent): Promise<void> {
-  await updateDoc(doc(db, SUBMISSIONS_COLLECTION, id), {
-    ...content, status: 'pending', updatedAt: serverTimestamp(),
-  });
+  await replaceContent(id, content, { status: 'pending', updatedAt: serverTimestamp() });
 }
 
-// Owner discarding their own needs_revision/rejected submission.
+// Owner discarding their own needs_revision/rejected submission, along with
+// the photos that were only ever part of it. A discarded amendment leaves the
+// live recipe's photos alone.
 export async function discardSubmission(id: string): Promise<void> {
-  await deleteDoc(doc(db, SUBMISSIONS_COLLECTION, id));
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, SUBMISSIONS_COLLECTION, id);
+    const stored = (await tx.get(ref)).data() as FirestoreSubmissionData | undefined;
+    await settleSubmissionPhotos(tx, id, null, stored?.photoAssetIds ?? [], []);
+    tx.delete(ref);
+  });
 }
 
 // ── editor: moderation queue ──
@@ -191,7 +228,7 @@ export async function queryModerationQueue(): Promise<{ pending: PendingSubmissi
 // Editor content-only amend ("Amend before approving" / "Save, keep in
 // the queue") — status is left exactly as it was.
 export async function amendSubmissionContent(id: string, content: SubmissionContent): Promise<void> {
-  await updateDoc(doc(db, SUBMISSIONS_COLLECTION, id), { ...content, updatedAt: serverTimestamp() });
+  await replaceContent(id, content, { updatedAt: serverTimestamp() });
 }
 
 export async function requestRevision(id: string, decidedBy: string, reason: string, note: string): Promise<void> {
@@ -210,7 +247,7 @@ export interface PublishSource {
   id: string; title: string; author: string; submitter: string; nationality: string; meal: string;
   tastes: string[]; time: number; difficulty: number; portions: number; source: string;
   notes: string; access: Access; ownerUid: string; ownerEmail: string;
-  ingredients: Ingredient[]; steps: FirestoreRecipeStep[]; photos: string[]; blurb: string;
+  ingredients: Ingredient[]; steps: FirestoreRecipeStep[]; photos: string[]; photoIds?: string[]; blurb: string;
 }
 
 // Publishing: create the real recipes/{id} doc and remove the submission,
@@ -223,9 +260,13 @@ export interface PublishSource {
 // against the stored document, not just the caller's copy), because the
 // create path would mint a second recipe id for it.
 //
-// Known gap, deliberately not fixed here: `circleEmails: []` below means a
-// recipe published with access 'circle' has an empty circle until its owner
-// next edits their inner circle. Tracked separately — see the README.
+// The recipe takes the submission's own id. That is what ties the two
+// together for the rules: a submission's photos can be published only on the
+// recipe with its id. A submission can't be created with the id of a recipe
+// that exists, so this is always a new recipe.
+//
+// A recipe published for its owner's circle starts with that circle as it is
+// at this moment (circleFor), so its members can read it straight away.
 export async function publishSubmission(p: PublishSource): Promise<void> {
   assertUniqueStepIds(p.steps);
   await runTransaction(db, async (tx) => {
@@ -235,14 +276,20 @@ export async function publishSubmission(p: PublishSource): Promise<void> {
     if (((subSnap.data() as FirestoreSubmissionData).kind ?? 'new') === 'amendment') {
       throw new Error('This submission is an amendment to an existing recipe — apply it with applyAmendment, never publish it as a new recipe.');
     }
-    const recipeRef = doc(collection(db, RECIPES_COLLECTION));
+    const recipeRef = doc(db, RECIPES_COLLECTION, p.id);
+    if ((await tx.get(recipeRef)).exists()) throw new Error('This submission has already been published.');
+    const circleEmails = await circleFor(tx, p.access, p.ownerUid);
+    const stored = subSnap.data() as FirestoreSubmissionData;
+    const { refs, leftOver } = await approvablePhotos(tx, p.id, refsFor(p, stored), stored.photoAssetIds ?? [], []);
+    withdrawPhotos(tx, leftOver);
+    settleRecipePhotos(tx, p.id, null, { access: p.access, circleEmails, ...refs });
     tx.set(recipeRef, {
       title: p.title, author: p.author, submitter: p.submitter, nationality: p.nationality, meal: p.meal,
       tastes: p.tastes, time: p.time, difficulty: p.difficulty, rating: 0, votes: 0,
       ratingSum: 0,
       date: new Date().toISOString().slice(0, 10), portions: p.portions, source: p.source, blurb: p.blurb,
-      notes: p.notes, ingredients: p.ingredients, steps: p.steps, photos: p.photos, comments: [],
-      access: p.access, ownerUid: p.ownerUid, ownerEmail: p.ownerEmail, circleEmails: [],
+      notes: p.notes, ingredients: p.ingredients, photos: p.photos, ...refs, comments: [],
+      access: p.access, ownerUid: p.ownerUid, ownerEmail: p.ownerEmail, circleEmails,
     });
     tx.delete(subRef);
   });
@@ -250,7 +297,8 @@ export async function publishSubmission(p: PublishSource): Promise<void> {
 
 // What an approved amendment writes onto the existing recipe: exactly the
 // content fields an editor's own amend can move (RecipeAmendment), minus
-// `submitter`, which an amendment never changes.
+// `submitter`, which an amendment never changes. Its `access` is ignored: see
+// applyAmendment.
 export type AmendmentContent = Omit<RecipeAmendment, 'submitter'>;
 
 // Approving an amendment: update the EXISTING recipes/{targetRecipeId} and
@@ -261,11 +309,29 @@ export type AmendmentContent = Omit<RecipeAmendment, 'submitter'>;
 // while the amendment waited). Firestore rules check each half
 // independently (a recipe content amend and a submissions delete, both
 // editor-only) and cannot tie them together; this transaction is what does.
+//
+// The recipe keeps the access it has *now*. An amendment carries the access
+// from when it was written, so applying that would undo an editor having made
+// the recipe more private while the amendment waited.
+//
+// Photos the amendment adds go live, and ones it leaves out are retired, in
+// that same transaction. The one exception is an amendment that changes more
+// photos than the rules can check at once (15, so replacing nearly all of 12):
+// some of the outgoing photos are then taken off the recipe first, and the
+// amendment itself applied right after. Stopping in between leaves those few
+// photos gone and the amendment still waiting, so approving again finishes it.
 export async function applyAmendment(
   submissionId: string, targetRecipeId: string, content: AmendmentContent,
 ): Promise<void> {
   assertUniqueStepIds(content.steps);
-  await runTransaction(db, async (tx) => {
+  while (!(await applyOrMakeRoom(submissionId, targetRecipeId, content)));
+}
+
+// True once the amendment is applied; false if it only made room for it.
+async function applyOrMakeRoom(
+  submissionId: string, targetRecipeId: string, content: AmendmentContent,
+): Promise<boolean> {
+  return runTransaction(db, async (tx) => {
     const subRef = doc(db, SUBMISSIONS_COLLECTION, submissionId);
     const recipeRef = doc(db, RECIPES_COLLECTION, targetRecipeId);
     const subSnap = await tx.get(subRef);
@@ -276,10 +342,31 @@ export async function applyAmendment(
       throw new Error('This submission is not an amendment to that recipe.');
     }
     if (!recipeSnap.exists()) throw new Error('The recipe this amendment targets no longer exists.');
-    if ((recipeSnap.data() as { ownerUid?: string | null }).ownerUid !== sub.ownerUid) {
+    const live = recipeSnap.data() as FirestoreRecipeData;
+    if (live.ownerUid !== sub.ownerUid) {
       throw new Error('The recipe this amendment targets does not belong to its author.');
     }
-    tx.update(recipeRef, { ...content });
+    const circleEmails = await circleFor(tx, live.access, live.ownerUid, live.circleEmails);
+    const submitted = sub.photoAssetIds ?? [];
+    // An amendment that says nothing about photos keeps the recipe's own.
+    const wanted = refsFor(content, sub.photoAssetIds ? sub : live);
+    const { refs, leftOver } = await approvablePhotos(tx, submissionId, wanted, submitted, live.photoAssetIds ?? []);
+    const after = { ...content, ...refs, access: live.access, circleEmails };
+
+    const excess = photosToSettle(live, after).length - PHOTO_LIMITS.perCommit;
+    if (excess > 0) {
+      const current = refsFor({ steps: normalizeStoredSteps(live.steps) }, live);
+      const outgoing = current.photoAssetIds.filter((id) => !refs.photoAssetIds.includes(id));
+      const trimmed = { ...withoutPhotos(current, outgoing.slice(0, excess)), circleEmails };
+      settleRecipePhotos(tx, targetRecipeId, live, { access: live.access, ...trimmed });
+      tx.update(recipeRef, trimmed);
+      return false;
+    }
+
+    withdrawPhotos(tx, leftOver);
+    settleRecipePhotos(tx, targetRecipeId, live, after);
+    tx.update(recipeRef, after);
     tx.delete(subRef);
+    return true;
   });
 }

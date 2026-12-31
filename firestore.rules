@@ -43,7 +43,10 @@ service cloud.firestore {
     // what actually stops anyone from self-assigning "editor", regardless
     // of what the client sends.
     match /users/{userId} {
-      allow get: if request.auth != null && request.auth.uid == userId;
+      // An editor may open one profile as well as list them: publishing a
+      // circle recipe has to copy its owner's current circle, inside a
+      // transaction, and a transaction can only read by document id.
+      allow get: if (request.auth != null && request.auth.uid == userId) || isEditor();
 
       // Phase 7: an editor managing accounts needs to find a user by
       // email and list who currently holds the editor role — isEditor()
@@ -116,10 +119,14 @@ service cloud.firestore {
     // the parent recipe" without re-deriving the same four disjuncts.
     // Takes the recipe data directly (rather than re-`get()`-ing it)
     // where the caller already has it in scope.
+    //
+    // `circleEmails` only ever counts while `access` is 'circle': a list
+    // left behind on a recipe that has since become private must not keep
+    // letting people in.
     function recipeVisible(r) {
       return r.access == 'public'
         || (request.auth != null && r.ownerUid == request.auth.uid)
-        || (request.auth != null && request.auth.token.email in r.circleEmails)
+        || (request.auth != null && r.access == 'circle' && request.auth.token.email in r.circleEmails)
         || isEditor();
     }
 
@@ -127,7 +134,72 @@ service cloud.firestore {
       return recipeVisible(get(/databases/$(database)/documents/recipes/$(rid)).data);
     }
 
+    // ── photos ──
+    //
+    // Storage's rules may read only two documents, so they can't look at a
+    // recipe: each photo carries its own copy of who may see it. What follows
+    // makes sure the copy can't be wrong. Every commit that changes who can see
+    // a recipe, or which photos it lists, has to write every photo that affects
+    // ("settle" it), and a photo can only be written to match its recipe as
+    // that same commit leaves it. So a published photo is always one its recipe
+    // lists, with exactly its recipe's visibility.
+
+    function photoAfter(id) {
+      return getAfter(/databases/$(database)/documents/photoAssets/$(id)).data;
+    }
+
+    // The photos a commit has to settle: every listed one if who can see the
+    // recipe changes, otherwise only those added; and always every one dropped.
+    // Either side is null when the commit creates or deletes the recipe.
+    function photosToSettle(before, after) {
+      let old = before == null ? [] : before.data.get('photoAssetIds', []);
+      let now = after == null ? [] : after.data.get('photoAssetIds', []);
+      let moved = before != null && after != null
+        && (before.data.access != after.data.access || before.data.circleEmails != after.data.circleEmails);
+      return (moved ? now : now.removeAll(old)).concat(old.removeAll(now));
+    }
+
+    // Written by this very commit, as a photo of this recipe. Only the
+    // photoAssets rules below let `syncedAt` be set, and only on a photo that
+    // matches the recipe (if listed) or is retired (if not).
+    function settled(ids, i, rid) {
+      return ids.size() <= i || (photoAfter(ids[i]).syncedAt == request.time && photoAfter(ids[i]).recipeId == rid);
+    }
+
+    // `photoIds` are the photos of the dish; `photoAssetIds` is those plus
+    // every step's. Whether `steps` agrees with the list, and has at most one
+    // photo each, is checked only in the app: rules can't look through a list
+    // of maps. Documents from before photos have neither field.
+    function validPhotoRefs(d) {
+      let all = d.get('photoAssetIds', []);
+      let general = d.get('photoIds', []);
+      return all is list && all.size() <= 12 && all.toSet().size() == all.size()
+        && general is list && general.size() <= 3 && general.toSet().size() == general.size()
+        && all.hasAll(general);
+    }
+
     match /recipes/{recipeId} {
+      // One write may read ten documents: here an editor's profile, an owner's
+      // profile and eight photos. Photos 9 to 15 are checked by the first
+      // photo's own write — see vouches() under photoAssets.
+      function photosSettled(ids) {
+        return ids.size() <= 15
+          && settled(ids, 0, recipeId) && settled(ids, 1, recipeId) && settled(ids, 2, recipeId) && settled(ids, 3, recipeId)
+          && settled(ids, 4, recipeId) && settled(ids, 5, recipeId) && settled(ids, 6, recipeId) && settled(ids, 7, recipeId);
+      }
+
+      // The one rule about `circleEmails` on a recipe: a circle recipe
+      // carries exactly its owner's current circle, and any other recipe
+      // carries none. Compared against the profile as this commit leaves it
+      // (getAfter), so a recipe published while its owner is changing their
+      // circle can't be written with the list from before the change. A
+      // seeded recipe has no owner to compare with; its list just can't move.
+      function circleInStep(r, priorCircle) {
+        return r.access != 'circle' ? r.circleEmails == []
+          : r.ownerUid == null ? r.circleEmails == priorCircle
+          : r.circleEmails == getAfter(/databases/$(database)/documents/users/$(r.ownerUid)).data.get('circleEmails', []);
+      }
+
       // Firestore validates a `list` query against this same condition,
       // but only as a QUERY-SHAPE proof, not per returned document: it
       // checks whether the condition is guaranteed true for every
@@ -151,7 +223,10 @@ service cloud.firestore {
         && request.resource.data.title is string && request.resource.data.title.size() > 0
         && request.resource.data.access in ['public', 'circle', 'owner']
         && request.resource.data.steps is list && request.resource.data.steps.size() > 0
-        && request.resource.data.ingredients is list;
+        && request.resource.data.ingredients is list
+        && circleInStep(request.resource.data, [])
+        && validPhotoRefs(request.resource.data)
+        && photosSettled(photosToSettle(null, request.resource));
 
       // A recipe seeded before ratingSum existed has no such field yet;
       // treat it as the exact product of its rating/votes rather than 0,
@@ -178,8 +253,8 @@ service cloud.firestore {
       // this without a trusted server.
       function isAggregateUpdate() {
         return request.auth != null
-          && recipeVisible(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating', 'votes', 'ratingSum'])
+          && recipeVisible(resource.data)
           && request.resource.data.votes is int && request.resource.data.votes >= 0
           && request.resource.data.votes >= resource.data.votes - 1
           && request.resource.data.votes <= resource.data.votes + 1
@@ -191,47 +266,59 @@ service cloud.firestore {
 
       // Phase 5: the owner keeping their own already-published
       // circle-access recipes in sync with their current inner circle —
-      // src/lib/usersRepo.ts's setMyCircleEmails batches this together
-      // with the users/{uid} update above whenever the circle changes.
+      // src/lib/usersRepo.ts's setMyCircleEmails does this, recipe by
+      // recipe, before and after the users/{uid} update above.
       // Never touches anything else about the recipe, and never flips
-      // access into or out of 'circle' through this path.
+      // access into or out of 'circle' through this path. The new list is
+      // either the owner's saved circle, or the recipe's own list with
+      // people taken out: a removal reaches every recipe before the profile
+      // is saved, so an interrupted one leaves the person still listed there
+      // and the owner can simply try again.
       function isCircleSync() {
         return request.auth != null
           && resource.data.ownerUid == request.auth.uid
           && resource.data.access == 'circle'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['circleEmails'])
-          && isValidEmailList(request.resource.data.circleEmails);
+          && ((resource.data.circleEmails.hasAll(request.resource.data.circleEmails)
+              && request.resource.data.circleEmails.size() <= resource.data.circleEmails.size())
+            || circleInStep(request.resource.data, []));
       }
 
       // An editor's content "fix" for an already-published recipe (see
       // src/lib/recipesRepo.ts's amendRecipe) — the same light shape
       // checks the recipes/create rule above uses, plus a field allow-list
-      // that keeps ownership, visibility bookkeeping and the rating
-      // aggregate completely out of this path's reach: an editor amending
-      // content can never reassign a recipe, change who can see it via
-      // circleEmails, or move rating/votes/ratingSum/date/blurb/comments.
+      // that keeps ownership and the rating aggregate completely out of this
+      // path's reach: an editor amending content can never reassign a recipe
+      // or move rating/votes/ratingSum/date/blurb/comments. `circleEmails`
+      // moves only as `access` dictates (circleInStep), never freely.
       function isEditorContentAmend() {
         return isEditor()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'title', 'author', 'submitter', 'nationality', 'meal', 'tastes', 'time', 'difficulty',
             'portions', 'source', 'notes', 'access', 'ingredients', 'steps', 'photos',
-            'editedOn', 'editedBy',
+            'editedOn', 'editedBy', 'circleEmails', 'photoIds', 'photoAssetIds',
           ])
           && request.resource.data.title is string && request.resource.data.title.size() > 0
           && request.resource.data.access in ['public', 'circle', 'owner']
           && request.resource.data.steps is list && request.resource.data.steps.size() > 0
-          && request.resource.data.ingredients is list;
+          && request.resource.data.ingredients is list
+          && circleInStep(request.resource.data, resource.data.circleEmails)
+          && validPhotoRefs(request.resource.data);
       }
 
       // Amending an already-published recipe's other content is now real
       // (Phase 8) — previously only the rating aggregate and the owner's
       // circle sync above could move via update.
-      allow update: if isAggregateUpdate() || isCircleSync() || isEditorContentAmend();
+      allow update: if isAggregateUpdate()
+        || ((isCircleSync() || isEditorContentAmend()) && photosSettled(photosToSettle(resource, request.resource)));
       // Phase 4: editors can remove a reported recipe, paired with
       // resolving the report that asked for it (see the reports/
       // collection below and src/lib/reportsRepo.ts's
-      // removeReportedRecipe transaction).
-      allow delete: if isEditor();
+      // removeReportedRecipe transaction). Every photo on it has to be
+      // retired in the same commit, and its id closed (see
+      // removedRecipes below).
+      allow delete: if isEditor() && photosSettled(photosToSettle(resource, null))
+        && existsAfter(/databases/$(database)/documents/removedRecipes/$(recipeId));
 
       // Phase 3: one rating per user per recipe, doc id == uid. Rating
       // or un-rating also updates the recipe's own displayed
@@ -340,6 +427,11 @@ service cloud.firestore {
         return request.auth != null
           && request.resource.data.ownerUid == request.auth.uid
           && amendmentTargetValid()
+          // The id becomes the recipe's id when this is published, so it
+          // can't be one that is taken, or that was before a takedown.
+          && !exists(/databases/$(database)/documents/recipes/$(submissionId))
+          && !exists(/databases/$(database)/documents/removedRecipes/$(submissionId))
+          && validPhotoRefs(request.resource.data)
           && request.resource.data.ownerEmail == request.auth.token.email
           && request.resource.data.status == 'pending'
           && request.resource.data.title is string && request.resource.data.title.size() > 0
@@ -357,6 +449,7 @@ service cloud.firestore {
             'meal', 'tastes', 'time', 'difficulty', 'portions', 'source', 'notes',
             'access', 'ingredients', 'steps', 'photos', 'summary', 'flag', 'reason', 'note',
             'decidedBy', 'decidedAt', 'createdAt', 'updatedAt', 'kind', 'targetRecipeId',
+            'photoIds', 'photoAssetIds',
           ]);
       }
 
@@ -376,11 +469,18 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'updatedAt', 'title', 'author', 'nationality', 'meal', 'tastes', 'time',
             'difficulty', 'portions', 'source', 'notes', 'access', 'ingredients', 'steps',
-            'photos', 'summary', 'flag',
+            'photos', 'summary', 'flag', 'photoIds', 'photoAssetIds',
           ])
+          && validPhotoRefs(request.resource.data)
           && kindAndTargetUnchanged()
           && (resource.data.get('kind', 'new') != 'amendment'
             || request.resource.data.access == resource.data.access);
+      }
+
+      // An editor may take photos out of a submission, never put one in.
+      function photosOnlyRemoved() {
+        return validPhotoRefs(request.resource.data)
+          && resource.data.get('photoAssetIds', []).hasAll(request.resource.data.get('photoAssetIds', []));
       }
 
       // An editor sending a submission back for revision or rejecting it
@@ -395,7 +495,8 @@ service cloud.firestore {
           && request.resource.data.ownerEmail == resource.data.ownerEmail
           && kindAndTargetUnchanged()
           && request.resource.data.reason is string && request.resource.data.reason.size() > 0
-          && request.resource.data.decidedAt == request.time;
+          && request.resource.data.decidedAt == request.time
+          && photosOnlyRemoved();
       }
 
       // An editor's small content-only correction ("Amend before
@@ -405,7 +506,8 @@ service cloud.firestore {
           && request.resource.data.status == resource.data.status
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.ownerEmail == resource.data.ownerEmail
-          && kindAndTargetUnchanged();
+          && kindAndTargetUnchanged()
+          && photosOnlyRemoved();
       }
 
       // List-query provability, same trick as recipes/{recipeId} above: a
@@ -542,6 +644,159 @@ service cloud.firestore {
       allow create: if ownerCreateAsk();
       allow update: if editorUpdateAsk();
       allow delete: if false;
+    }
+
+    // The ids of recipes that were taken down, and when; nothing else about
+    // them is kept. A recipe's comments and ratings outlive it, so a new
+    // recipe under the same id would bring them back. Only rules read this.
+    // Writing one again is allowed, and keeps the id just as closed: two
+    // editors may take a recipe down at once, or a seeded one may come back.
+    match /removedRecipes/{recipeId} {
+      allow create, update: if isEditor()
+        && request.resource.data.keys().hasOnly(['removedAt'])
+        && request.resource.data.removedAt == request.time
+        && !existsAfter(/databases/$(database)/documents/recipes/$(recipeId));
+    }
+
+    // Everything about an uploaded photo except its pixels, which are in Cloud
+    // Storage under photo-assets/{ownerUid}/{photoId}/ and guarded by
+    // storage.rules using this document. See "photos" above for how it stays
+    // true, and src/lib/photoAssets.ts for the writes.
+    //
+    //   draft -> submission -> published -> retired
+    //               \__________________________^
+    //
+    // Everything not listed under `allow update` is refused, and so is any
+    // change to the owner, place, files or creation time of a photo.
+    match /photoAssets/{photoId} {
+      function isPhotoOwner() {
+        return request.auth != null && resource.data.ownerUid == request.auth.uid;
+      }
+
+      function onlyChanges(fields) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+      }
+
+      function recipePath(id) { return /databases/$(database)/documents/recipes/$(id); }
+      function submissionPath(id) { return /databases/$(database)/documents/submissions/$(id); }
+
+      // Does this recipe or submission, as the commit leaves it, use the photo?
+      function lists(path) {
+        return getAfter(path) != null && photoId in getAfter(path).data.get('photoAssetIds', []);
+      }
+
+      function validFile(f, name, maxEdge, maxBytes) {
+        return f is map && f.keys().hasOnly(['path', 'width', 'height', 'bytes'])
+          && f.path == 'photo-assets/' + request.auth.uid + '/' + photoId + '/' + name
+          && f.width is int && f.width >= 1 && f.width <= maxEdge
+          && f.height is int && f.height >= 1 && f.height <= maxEdge
+          && f.bytes is int && f.bytes >= 1 && f.bytes <= maxBytes;
+      }
+
+      // Always private, always the caller's own, and always before the files:
+      // Storage checks each upload against the sizes recorded here.
+      function createDraft() {
+        let d = request.resource.data;
+        return request.auth != null && d.ownerUid == request.auth.uid
+          && photoId.matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+          && d.keys().hasOnly(['ownerUid', 'kind', 'stepId', 'status', 'submissionId', 'recipeId', 'full',
+            'thumb', 'contentType', 'createdAt', 'access', 'circleEmails', 'syncedAt', 'retiredAt'])
+          && ((d.kind == 'recipe' && d.stepId == null)
+            || (d.kind == 'step' && d.stepId is string && d.stepId.size() >= 1 && d.stepId.size() <= 64))
+          && d.status == 'draft' && d.submissionId == null && d.recipeId == null
+          && validFile(d.full, 'full.webp', 1600, 1048576)
+          && validFile(d.thumb, 'thumb.webp', 480, 102400)
+          && d.contentType == 'image/webp' && d.createdAt == request.time
+          && d.access == 'owner' && d.circleEmails == []
+          && d.syncedAt == null && d.retiredAt == null;
+      }
+
+      // draft -> submission: the owner sending in a submission that uses it.
+      function attach() {
+        let s = getAfter(submissionPath(request.resource.data.submissionId)).data;
+        return isPhotoOwner() && onlyChanges(['status', 'submissionId', 'recipeId'])
+          && s.ownerUid == request.auth.uid && s.status == 'pending'
+          && photoId in s.get('photoAssetIds', [])
+          && request.resource.data.recipeId == s.get('targetRecipeId', null);
+      }
+
+      // The other half of photosSettled(): the first photo to settle checks
+      // the ones the recipe's own write had no room to read.
+      function vouches(rid) {
+        let ids = photosToSettle(get(recipePath(rid)), getAfter(recipePath(rid)));
+        return ids.size() == 0 || photoId != ids[0]
+          || (settled(ids, 8, rid) && settled(ids, 9, rid) && settled(ids, 10, rid) && settled(ids, 11, rid)
+            && settled(ids, 12, rid) && settled(ids, 13, rid) && settled(ids, 14, rid));
+      }
+
+      function matchesRecipe() {
+        let d = request.resource.data;
+        let r = getAfter(recipePath(d.recipeId)).data;
+        return d.syncedAt == request.time && r.ownerUid == resource.data.ownerUid
+          && photoId in r.get('photoAssetIds', [])
+          && d.access == r.access && d.circleEmails == r.circleEmails
+          && vouches(d.recipeId);
+      }
+
+      // submission -> published: an editor approving. Only onto the recipe the
+      // submission was for: an amendment's target, or the new recipe, which
+      // has the submission's own id.
+      function publish() {
+        return isEditor() && onlyChanges(['status', 'recipeId', 'access', 'circleEmails', 'syncedAt'])
+          && request.resource.data.recipeId
+            == (resource.data.recipeId == null ? resource.data.submissionId : resource.data.recipeId)
+          && matchesRecipe();
+      }
+
+      // published -> published: following its recipe. The owner needs this for
+      // circle changes, and can use it for nothing else.
+      function follow() {
+        return (isPhotoOwner() || isEditor()) && onlyChanges(['access', 'circleEmails', 'syncedAt']) && matchesRecipe();
+      }
+
+      function closed() {
+        return request.resource.data.access == 'owner' && request.resource.data.circleEmails == []
+          && request.resource.data.retiredAt == request.time;
+      }
+
+      // published -> retired: an editor's change took it off its recipe, or
+      // took the recipe down.
+      function takeDown() {
+        return isEditor() && onlyChanges(['status', 'access', 'circleEmails', 'syncedAt', 'retiredAt']) && closed()
+          && request.resource.data.syncedAt == request.time
+          && !lists(recipePath(resource.data.recipeId)) && vouches(resource.data.recipeId);
+      }
+
+      // submission -> retired: no longer part of its submission.
+      function withdraw() {
+        return (isPhotoOwner() || isEditor()) && onlyChanges(['status', 'access', 'circleEmails', 'retiredAt'])
+          && closed() && !lists(submissionPath(resource.data.submissionId));
+      }
+
+      // Same visibility as storage.rules gives the files, except that the
+      // owner and editors can still see the record of a retired photo, to
+      // clean it up. An editor never sees anyone else's draft.
+      allow get: if isPhotoOwner()
+        || (resource.data.status == 'published' && resource.data.access == 'public')
+        || (resource.data.status == 'published' && resource.data.access == 'circle'
+          && request.auth != null && request.auth.token.email in resource.data.circleEmails)
+        || (resource.data.status != 'draft' && isEditor());
+      allow list: if isPhotoOwner() || (resource.data.status != 'draft' && isEditor());
+
+      allow create: if createDraft();
+      allow update: if
+        (resource.data.status == 'draft' && request.resource.data.status == 'submission' && attach())
+        || (resource.data.status == 'submission' && request.resource.data.status == 'published' && publish())
+        || (resource.data.status == 'published' && request.resource.data.status == 'published' && follow())
+        || (resource.data.status == 'published' && request.resource.data.status == 'retired' && takeDown())
+        || (resource.data.status == 'submission' && request.resource.data.status == 'retired' && withdraw());
+
+      // Only what nothing can be using. Delete the files first: without this
+      // document, Storage's rules no longer let anyone delete them. That is
+      // also why an owner can't delete a retired one: with the files still
+      // there, a new draft under the same id would open them again.
+      allow delete: if (isPhotoOwner() && resource.data.status == 'draft')
+        || (resource.data.status == 'retired' && isEditor());
     }
 
     // Everything else (pantry) is still mocked client-side and not yet

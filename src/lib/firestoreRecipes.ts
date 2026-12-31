@@ -19,6 +19,7 @@ export interface FirestoreRecipeStep {
   // stored as '' — Firestore has no reason to carry an empty placeholder
   // field.
   photoSlotId?: string;
+  photoId?: string;
 }
 
 export interface FirestoreRecipeData {
@@ -48,6 +49,11 @@ export interface FirestoreRecipeData {
   ingredients: Ingredient[];
   steps: FirestoreRecipeStep[];
   photos: string[];
+  // Both absent on recipes written before photos could be uploaded.
+  // `photoAssetIds` is every photo on the recipe, steps' included — see
+  // PhotoRefs in src/lib/photoAssets.ts.
+  photoIds?: string[];
+  photoAssetIds?: string[];
   // Seeded/legacy notes, kept as a plain field for now — Phase 3 turns
   // this into a `comments` subcollection with real document IDs. Reading
   // it here is what lets RecipePage's existing
@@ -89,6 +95,7 @@ export function toAppRecipe(id: string, data: FirestoreRecipeData): Recipe {
     ownerEmail: data.ownerEmail,
     circleEmails: data.circleEmails,
     photos: data.photos,
+    ...(data.photoIds ? { photoIds: data.photoIds } : {}),
     editedOn: data.editedOn,
     editedBy: data.editedBy,
   };

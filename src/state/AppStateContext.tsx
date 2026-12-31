@@ -20,7 +20,7 @@ import {
 import {
   closeAsk, createAsk, queryAllAsksForEditor, queryMyAsks, queryPublicAsks, replyToAsk, setAskPublished,
 } from '../lib/asksRepo';
-import { findUserByEmail, queryEditors, setMyCircleEmails, setUserRole } from '../lib/usersRepo';
+import { CircleChangedElsewhere, findUserByEmail, queryEditors, setMyCircleEmails, setUserRole } from '../lib/usersRepo';
 import type { AppState, Access, CurrentUser, PageKey, PendingSubmission, RejectedSubmission, Recipe, RecipeStep, FormState, Role } from '../types';
 import { initialAppState, freshForm } from './initialState';
 import { REJECT_REASONS } from '../data/reasons';
@@ -752,6 +752,25 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       loadIntoForm(r, 'amendment');
     };
 
+    // A circle edit takes a few seconds. If someone else has signed in on this
+    // tab by the time it ends, its result is not theirs to see. The page's own
+    // state only catches up once the new profile has loaded, hence both.
+    const stillSignedInAs = (uid: string) =>
+      auth.currentUser?.uid === uid && stateRef.current.currentUser?.uid === uid;
+
+    // What to tell someone whose circle edit failed. If the circle was changed
+    // somewhere else, the list on this page is out of date and trying again
+    // would only be refused again, so it is loaded afresh first. After any other
+    // failure it is left alone: repeating the same edit is what finishes it.
+    const circleEditFailed = async (uid: string, e: unknown): Promise<string> => {
+      if (!(e instanceof CircleChangedElsewhere)) return 'Não foi possível guardar isso agora. Tenta de novo.';
+      const result = await fetchUserProfile(uid, false);
+      if (!result.ok) return 'O teu círculo foi alterado noutro sítio. Atualiza a página antes de tentares de novo.';
+      const { circleEmails } = result.profile;
+      setState((s) => (s.currentUser?.uid === uid ? { ...s, circle: circleEmails } : s));
+      return 'O teu círculo foi alterado noutro sítio. Já tens aqui a lista atual: confirma-a e tenta de novo.';
+    };
+
     return {
       go, openRecipe, flash,
       refreshRecipes: refreshRecipesNow,
@@ -1091,26 +1110,36 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const v = (s.circleDraft || '').trim().toLowerCase();
         if (!v || v.indexOf('@') < 1 || v.indexOf('.') < 0) { setState((s2) => ({ ...s2, circleError: 'Escreve um endereço de email completo.' })); return; }
         if (s.circle.indexOf(v) >= 0) { setState((s2) => ({ ...s2, circleError: `${v} já está na lista.` })); return; }
+        const { uid } = s.currentUser;
         const next = s.circle.concat([v]);
-        setMyCircleEmails(s.currentUser.uid, next)
+        setMyCircleEmails(uid, s.circle, next)
           .then(() => {
+            if (!stillSignedInAs(uid)) return;
             setState((s2) => ({ ...s2, circle: next, circleDraft: '', circleError: '' }));
             flash(`${v} já pode ver as tuas receitas do círculo restrito.`);
             refreshRecipesNow();
           })
-          .catch(() => setState((s2) => ({ ...s2, circleError: 'Não foi possível guardar isso agora. Tenta de novo.' })));
+          .catch(async (e) => {
+            const circleError = await circleEditFailed(uid, e);
+            if (stillSignedInAs(uid)) setState((s2) => ({ ...s2, circleError }));
+          });
       },
       removeCircleEmail: (email) => {
         const s = stateRef.current;
         if (!s.currentUser) return;
+        const { uid } = s.currentUser;
         const next = s.circle.filter((x) => x !== email);
-        setMyCircleEmails(s.currentUser.uid, next)
+        setMyCircleEmails(uid, s.circle, next)
           .then(() => {
+            if (!stillSignedInAs(uid)) return;
             setState((s2) => ({ ...s2, circle: next }));
             flash(`${email} já não pode ver as tuas receitas do círculo restrito.`);
             refreshRecipesNow();
           })
-          .catch(() => flash('Não foi possível guardar isso agora. Tenta de novo.'));
+          .catch(async (e) => {
+            const message = await circleEditFailed(uid, e);
+            if (stillSignedInAs(uid)) flash(message);
+          });
       },
       discardOwnSubmission,
 

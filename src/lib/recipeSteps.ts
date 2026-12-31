@@ -71,5 +71,6 @@ export function normalizeStoredSteps(stored: FirestoreRecipeStep[]): RecipeStep[
     text: s.text,
     uses: s.uses,
     ...(s.photoSlotId ? { photoSlotId: s.photoSlotId } : {}),
+    ...(s.photoId ? { photoId: s.photoId } : {}),
   }));
 }

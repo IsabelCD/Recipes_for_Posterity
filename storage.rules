@@ -1,9 +1,67 @@
 rules_version = '2';
 
+// Recipe photos. Each has two files, full.webp and thumb.webp, in a folder of
+// its own, and a photoAssets/{photoId} document in Firestore that says who may
+// see them. Nothing else can be stored, and nothing here is ever overwritten.
+//
+// These rules can read at most TWO Firestore documents per request, and only
+// from the (default) database: the photo's own record, and the caller's
+// profile when being an editor matters. A third read would be refused by the
+// real service but NOT by the emulator. That's why the record carries a copy of
+// its recipe's visibility; firestore.rules keeps the copy true.
 service firebase.storage {
   match /b/{bucket}/o {
-    match /{allPaths=**} {
-      allow read, write: if false;
+    match /photo-assets/{ownerUid}/{photoId}/{file} {
+      function photo() {
+        return firestore.get(/databases/(default)/documents/photoAssets/$(photoId)).data;
+      }
+
+      function isEditor() {
+        return request.auth != null
+          && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'editor';
+      }
+
+      function isOwner() {
+        return request.auth != null && request.auth.uid == ownerUid;
+      }
+
+      // A published photo is as visible as its recipe. Before that its owner
+      // can see it, and editors too once it has been submitted. Once retired
+      // nobody can, whoever they are.
+      function canRead(p) {
+        return p.ownerUid == ownerUid && (
+          (p.status == 'published' && p.access == 'public')
+          || (p.status in ['draft', 'submission', 'published'] && isOwner())
+          || (p.status == 'published' && p.access == 'circle'
+            && request.auth != null && request.auth.token.email in p.circleEmails)
+          || (p.status in ['submission', 'published'] && isEditor()));
+      }
+
+      // Exactly the file its record describes. The record is written first, by
+      // the same person, within the same size limits.
+      function matchesRecord(variant, maxBytes) {
+        return variant.path == 'photo-assets/' + ownerUid + '/' + photoId + '/' + file
+          && request.resource.size == variant.bytes && request.resource.size <= maxBytes;
+      }
+
+      function canUpload(p) {
+        return p.ownerUid == ownerUid && p.status == 'draft'
+          && request.resource.contentType == 'image/webp'
+          && ((file == 'full.webp' && matchesRecord(p.full, 1048576))
+            || (file == 'thumb.webp' && matchesRecord(p.thumb, 102400)));
+      }
+
+      // Only what nothing can be using: a draft, or a retired photo.
+      function canDelete(p) {
+        return p.ownerUid == ownerUid && (
+          (p.status in ['draft', 'retired'] && isOwner())
+          || (p.status == 'retired' && isEditor()));
+      }
+
+      allow get: if file in ['full.webp', 'thumb.webp'] && canRead(photo());
+      allow create: if isOwner() && resource == null && canUpload(photo());
+      allow delete: if file in ['full.webp', 'thumb.webp'] && canDelete(photo());
+      allow list, update: if false;
     }
   }
 }

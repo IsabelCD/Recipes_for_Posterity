@@ -9,13 +9,16 @@
 // though the editor's own queue (queryOpenReports) only ever shows the
 // open ones — matching the mock's exact "it just disappears" UX.
 import {
-  collection, doc, getDocs, query, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch,
+  collection, doc, getDocs, query, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import type { FirestoreRecipeData } from './firestoreRecipes';
+import { isDenied, settleRecipePhotos } from './photoAssets';
 import type { Takedown } from '../types';
 
 const REPORTS_COLLECTION = 'reports';
 const RECIPES_COLLECTION = 'recipes';
+const REMOVED_COLLECTION = 'removedRecipes';
 
 interface FirestoreReportData {
   recipeId: string;
@@ -67,16 +70,31 @@ export async function dismissReport(id: string, closedBy: string): Promise<void>
   await closeReport(id, 'dismissed', closedBy);
 }
 
-// Deletes the reported recipe and resolves its report as one batch — the
+// Deletes the reported recipe, retires every photo on it (so none can be
+// opened from that moment on), closes its id for good and resolves its
+// report, all together. If an earlier report already had it removed, only
+// this report is left to resolve — the
 // recipe amend/fix flow itself stays local-only (out of scope for this
 // phase, same as it's been since Phase 2), but outright removal is a real
 // write, so both halves of "the recipe is gone, the report is handled"
 // commit together.
 export async function removeReportedRecipe(reportId: string, recipeId: string, closedBy: string): Promise<void> {
-  const batch = writeBatch(db);
-  batch.delete(doc(db, RECIPES_COLLECTION, recipeId));
-  batch.update(doc(db, REPORTS_COLLECTION, reportId), { status: 'resolved', closedBy, closedAt: serverTimestamp() });
-  await batch.commit();
+  const attempt = () => runTransaction(db, async (tx) => {
+    const ref = doc(db, RECIPES_COLLECTION, recipeId);
+    const snap = await tx.get(ref);
+    if (snap.exists()) {
+      settleRecipePhotos(tx, recipeId, snap.data() as FirestoreRecipeData, null);
+      tx.set(doc(db, REMOVED_COLLECTION, recipeId), { removedAt: serverTimestamp() });
+      tx.delete(ref);
+    }
+    tx.update(doc(db, REPORTS_COLLECTION, reportId), { status: 'resolved', closedBy, closedAt: serverTimestamp() });
+  });
+  // The rules refuse to retire a photo twice, so this fails if another editor
+  // retired one after it was read here. A second look finds what is left to do.
+  try { await attempt(); } catch (e) {
+    if (!isDenied(e)) throw e;
+    await attempt();
+  }
 }
 
 // Called once the editor saves their fix from the amend flow — the
